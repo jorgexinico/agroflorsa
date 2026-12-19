@@ -82,7 +82,14 @@
             <option value="otro">Otro</option>
           </select>
         </div>
-        <div class="col-12">
+        <?php if ($puedeElegirFecha): ?>
+        <div class="col-12 col-md-4">
+          <label for="fecha-venta" class="form-label fw-semibold">Fecha de venta</label>
+          <input type="date" id="fecha-venta" name="fecha_venta" class="form-control"
+                 value="<?= s($fechaVenta) ?>" min="1000-01-01" max="9999-12-31" required>
+        </div>
+        <?php endif; ?>
+        <div class="<?= $puedeElegirFecha ? 'col-12 col-md-8' : 'col-12' ?>">
           <label class="form-label fw-semibold">Observación</label>
           <input type="text" name="observacion" class="form-control" placeholder="Opcional">
         </div>

@@ -105,8 +105,22 @@ class VentasController {
         $clientes   = Cliente::getActivos();
         $sucursales = ($rol === 'admin') ? Sucursal::getActivas() : [];
         $alertas    = [];
+        $puedeElegirFecha = $rol === 'admin';
+        $ahora = new \DateTimeImmutable();
+        $fechaVenta = $ahora->format('Y-m-d');
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $fechaValida = true;
+            if ($puedeElegirFecha && array_key_exists('fecha_venta', $_POST)) {
+                $fechaSolicitada = $_POST['fecha_venta'];
+                $fechaValida = is_string($fechaSolicitada)
+                    && preg_match('/\A([1-9][0-9]{3})-([0-9]{2})-([0-9]{2})\z/', $fechaSolicitada, $partes) === 1
+                    && checkdate((int)$partes[2], (int)$partes[3], (int)$partes[1]);
+                if ($fechaValida) {
+                    $fechaVenta = $fechaSolicitada;
+                }
+            }
+
             $turno_id    = (int)$_SESSION['turno_id'];
             $sucursal_id = (int)$_SESSION['sucursal_id'];
             $cliente_id  = !empty($_POST['cliente_id']) ? (int)$_POST['cliente_id'] : null;
@@ -117,7 +131,10 @@ class VentasController {
             $items_cantidad  = $_POST['cantidad']         ?? [];
             $items_precio    = $_POST['precio_unitario']  ?? [];
 
-            if (empty($items_producto)) {
+            if (!$fechaValida) {
+                Venta::setAlerta('danger', 'Selecciona una fecha de venta válida.');
+                $alertas = Venta::getAlertas();
+            } elseif (empty($items_producto)) {
                 Venta::setAlerta('danger', 'Agrega al menos un producto a la venta');
                 $alertas = Venta::getAlertas();
             } else {
@@ -148,7 +165,7 @@ class VentasController {
                     $venta->tipo_pago   = $tipo_pago;
                     $venta->observacion = $observacion;
                     $venta->estado      = 'emitida';
-                    $venta->fecha       = date('Y-m-d H:i:s');
+                    $venta->fecha       = $fechaVenta . ' ' . $ahora->format('H:i:s');
                     $venta->total       = 0;
                     $resultado          = $venta->crear();
                     $venta_id           = (int)$resultado['id'];
@@ -245,6 +262,8 @@ class VentasController {
             'productos' => $productos,
             'clientes'  => $clientes,
             'alertas'   => $alertas,
+            'puedeElegirFecha' => $puedeElegirFecha,
+            'fechaVenta'      => $fechaVenta,
         ]);
     }
 
