@@ -6,6 +6,7 @@ use Models\Producto;
 use Models\UnidadMedida;
 use Models\Marca;
 use Models\Categoria;
+use Models\Fraccionamiento;
 
 class ProductosController {
 
@@ -29,6 +30,28 @@ class ProductosController {
         $marcas   = Marca::all('nombre');
         $categorias = Categoria::whereArray(['activo' => 1]);
         $alertas  = [];
+        $fraccionBase = false;
+
+        if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($origenId = filter_input(INPUT_GET, 'fraccionar_desde', FILTER_VALIDATE_INT))) {
+            $origen = Producto::fetchFirstRaw(
+                'SELECT p.*, u.abreviatura FROM productos p JOIN unidades_medida u ON u.id=p.unidad_id
+                 WHERE p.id=:id AND p.activo=1', [':id' => $origenId]
+            );
+            $regla = Fraccionamiento::REGLAS[strtolower($origen['abreviatura'] ?? '')] ?? null;
+            foreach ($unidades as $unidad) {
+                if (!$regla || strtolower($unidad->abreviatura) !== $regla['destino']) continue;
+                // Deja que el administrador defina los precios antes de guardar esta presentación.
+                $producto->nombre = $origen['nombre'];
+                $producto->marca_id = $origen['marca_id'];
+                $producto->categoria_id = $origen['categoria_id'];
+                $producto->tipo = $origen['tipo'];
+                $producto->unidad_id = $unidad->id;
+                $producto->maneja_vencimiento = (int)$origen['maneja_vencimiento'];
+                $producto->precio_compra = round((float)$origen['precio_compra'] / $regla['factor'], 2);
+                $fraccionBase = true;
+                break;
+            }
+        }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $producto->nombre              = trim($_POST['nombre'] ?? '');
@@ -59,6 +82,7 @@ class ProductosController {
             'marcas'     => $marcas,
             'categorias' => $categorias,
             'alertas'    => $alertas,
+            'fraccionBase' => $fraccionBase,
         ]);
     }
 

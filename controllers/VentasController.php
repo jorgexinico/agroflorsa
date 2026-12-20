@@ -9,7 +9,7 @@ use Models\Turno;
 use Models\Producto;
 use Models\Cliente;
 use Models\Inventario;
-use Models\FraccionamientoQuintal;
+use Models\Fraccionamiento;
 use Models\CuentaPorCobrar;
 use Models\Sucursal;
 use Model\ActiveRecord;
@@ -95,9 +95,10 @@ class VentasController {
         }
 
         $presentaciones = $sucursal_id === (int)($_SESSION['sucursal_id'] ?? 0)
-            ? FraccionamientoQuintal::presentaciones($sucursal_id)
+            ? Fraccionamiento::presentaciones($sucursal_id)
             : [];
-        $quintalesVinculados = array_fill_keys(array_column($presentaciones, 'quintal_id'), true);
+        $destinosPorOrigen = array_column($presentaciones, null, 'origen_id');
+        $unidadesFraccionadas = array_column(Fraccionamiento::REGLAS, 'destino');
         $productos = Producto::fetchRaw(
             "SELECT p.*, um.abreviatura AS unidad_abreviatura, COALESCE(iep.cantidad, 0) AS stock
              FROM productos p
@@ -109,7 +110,7 @@ class VentasController {
         );
         $productosPorId = array_column($productos, null, 'id');
         $productos = array_filter($productosPorId, static fn(array $producto): bool =>
-            $producto['stock'] > 0 || ($presentaciones[$producto['id']]['stock_quintal'] ?? 0) >= 1
+            $producto['stock'] > 0 || ($presentaciones[$producto['id']]['stock_origen'] ?? 0) >= 1
         );
         $clientes   = Cliente::getActivos();
         $sucursales = ($rol === 'admin') ? Sucursal::getActivas() : [];
@@ -150,7 +151,7 @@ class VentasController {
             $metodo = $_POST['metodo_pago'] ?? 'efectivo';
             $tipoPrecio = ($_POST['tipo_precio'] ?? '') === 'mayorista' ? 'mayorista' : 'publico';
 
-            $abrirQuintal    = $_POST['abrir_quintal'] ?? [];
+            $abrirEnvase    = $_POST['abrir_envase'] ?? $_POST['abrir_quintal'] ?? [];
             $token = $_POST['csrf_fraccionamiento'] ?? '';
 
             foreach ((array)($_POST['producto_id'] ?? []) as $i => $id) {
@@ -167,17 +168,17 @@ class VentasController {
                     'id'=>$id, 'nombre'=>$nombre,
                     'cantidad'=>is_scalar($cantidad) ? (string)$cantidad : '',
                     'precio'=>is_scalar($precio) ? (string)$precio : '',
-                    'abrir'=>($abrirQuintal[$id] ?? '') === '1',
+                    'abrir'=>($abrirEnvase[$id] ?? '') === '1',
                 ];
             }
 
             if (!$fechaValida) {
                 Venta::setAlerta('danger', 'Selecciona una fecha de venta válida.');
                 $alertas = Venta::getAlertas();
-            } elseif ($abrirQuintal && (!is_array($abrirQuintal) || !is_string($token)
+            } elseif ($abrirEnvase && (!is_array($abrirEnvase) || !is_string($token)
                 || empty($_SESSION['venta_fraccionamiento_csrf'])
                 || !hash_equals($_SESSION['venta_fraccionamiento_csrf'], $token))) {
-                Venta::setAlerta('danger', 'Actualiza la página antes de abrir un quintal.');
+                Venta::setAlerta('danger', 'Actualiza la página antes de abrir una presentación completa.');
                 $alertas = Venta::getAlertas();
             } elseif (!$carrito) {
                 Venta::setAlerta('danger', 'Agrega al menos un producto a la venta');
@@ -214,9 +215,9 @@ class VentasController {
                     ksort($cantidadesPorProducto);
                     foreach ($cantidadesPorProducto as $prod_id => $cantidad) {
                         $par = $presentaciones[$prod_id] ?? null;
-                        if (!$par || ($abrirQuintal[$prod_id] ?? '') !== '1') continue;
+                        if (!$par || ($abrirEnvase[$prod_id] ?? '') !== '1') continue;
 
-                        $stock = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
+                        $stock = Fraccionamiento::stockBloqueado($sucursal_id, $prod_id);
                         $faltante = round($cantidad - $stock, 3);
                         if ($faltante <= 0) continue;
 
@@ -228,10 +229,10 @@ class VentasController {
                         if (!$turno) throw new \RuntimeException('Abre un turno en esta sucursal para convertir existencias.');
 
                         try {
-                            FraccionamientoQuintal::abrir(
+                            Fraccionamiento::abrir(
                                 $sucursal_id, (int)$_SESSION['usuario_id'], $par,
-                                (int)ceil($faltante / FraccionamientoQuintal::LIBRAS_POR_QUINTAL),
-                                $cantidadesPorProducto[$par['quintal_id']] ?? 0
+                                (int)ceil($faltante / $par['factor']),
+                                $cantidadesPorProducto[$par['origen_id']] ?? 0
                             );
                         } catch (\RuntimeException $e) {
                             if ($e instanceof \PDOException) throw $e;
@@ -247,14 +248,14 @@ class VentasController {
                             $erroresProducto[$prod_id][] = "Stock insuficiente en esta sucursal. Disponible: {$stock}; solicitado: {$cantidad}.";
                             continue;
                         }
-                        $lotesPorProducto[$prod_id] = strtolower($productosPorId[$prod_id]['unidad_abreviatura']) === 'lb'
-                            || isset($quintalesVinculados[$prod_id])
+                        $lotesPorProducto[$prod_id] = in_array(strtolower($productosPorId[$prod_id]['unidad_abreviatura']), $unidadesFraccionadas, true)
+                            || isset($destinosPorOrigen[$prod_id])
                             || Inventario::tieneLotesRecepcionRapida($sucursal_id, $prod_id);
                         if ($lotesPorProducto[$prod_id]) {
                             try {
-                                $actual = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
+                                $actual = Fraccionamiento::stockBloqueado($sucursal_id, $prod_id);
                                 // Las existencias sin fecha o sin lote registrado también cuentan en ventas.
-                                FraccionamientoQuintal::partidas($sucursal_id, $prod_id, $cantidad, $actual, vence: false);
+                                Fraccionamiento::partidas($sucursal_id, $prod_id, $cantidad, $actual);
                             } catch (\RuntimeException $e) {
                                 if ($e instanceof \PDOException) throw $e;
                                 $erroresProducto[$prod_id][] = $e->getMessage();
@@ -293,9 +294,9 @@ class VentasController {
                         $costoUnitario = (float)$productosPorId[$prod_id]['precio_compra'];
                         $partidas = [['lote_id' => null, 'cantidad' => $cantidad]];
                         if ($lotesPorProducto[$prod_id]) {
-                            $stock = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
-                            $partidas = FraccionamientoQuintal::partidas(
-                                $sucursal_id, $prod_id, $cantidad, $stock, vence: false
+                            $stock = Fraccionamiento::stockBloqueado($sucursal_id, $prod_id);
+                            $partidas = Fraccionamiento::partidas(
+                                $sucursal_id, $prod_id, $cantidad, $stock
                             );
                         }
                         if (!Inventario::ajustarStock($sucursal_id, $prod_id, -$cantidad)) {
@@ -377,7 +378,7 @@ class VentasController {
         foreach ($carrito as $i => &$fila) {
             $fila['errores'] = array_merge($erroresFila[$i] ?? [], $erroresProducto[$fila['id']] ?? []);
             if (isset($productosPorId[$fila['id']]) && $productosPorId[$fila['id']]['stock'] <= 0
-                && ($presentaciones[$fila['id']]['stock_quintal'] ?? 0) < 1) {
+                && ($presentaciones[$fila['id']]['stock_origen'] ?? 0) < 1) {
                 $productos[$fila['id']] = $productosPorId[$fila['id']];
             }
         }
@@ -387,6 +388,7 @@ class VentasController {
             'titulo'    => 'Nueva Venta',
             'productos' => $productos,
             'presentaciones' => $presentaciones,
+            'destinosPorOrigen' => $destinosPorOrigen,
             'csrfFraccionamiento' => $_SESSION['venta_fraccionamiento_csrf'] ?? '',
             'clientes'  => $clientes,
             'alertas'   => $alertas,

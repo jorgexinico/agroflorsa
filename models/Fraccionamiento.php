@@ -4,36 +4,42 @@ namespace Models;
 use Model\ActiveRecord;
 use RuntimeException;
 
-class FraccionamientoQuintal
+class Fraccionamiento
 {
-    public const LIBRAS_POR_QUINTAL = 100;
+    public const REGLAS = [
+        'qq' => ['destino' => 'lb', 'factor' => 100],
+        'l' => ['destino' => '1/8 litro', 'factor' => 8],
+    ];
 
     public static function presentaciones(int $sucursal): array
     {
         $candidatas = ActiveRecord::fetchRaw(
-            "SELECT lb.id AS libra_id, qq.id AS quintal_id, qq.nombre,
-                    lb.maneja_vencimiento AS libra_vencimiento,
-                    qq.maneja_vencimiento AS quintal_vencimiento,
-                    COALESCE(qq.precio_compra, 0) AS costo_quintal,
-                    COALESCE(e.cantidad, 0) AS stock_quintal
-             FROM productos lb
-             JOIN unidades_medida ul ON ul.id = lb.unidad_id AND ul.abreviatura = 'lb'
-             JOIN productos qq ON qq.nombre = lb.nombre AND qq.tipo = lb.tipo AND qq.activo = 1
-                AND (qq.marca_id = lb.marca_id OR (qq.marca_id IS NULL AND lb.marca_id IS NULL))
-                AND (qq.categoria_id = lb.categoria_id OR qq.categoria_id IS NULL OR lb.categoria_id IS NULL)
-             JOIN unidades_medida uq ON uq.id = qq.unidad_id AND uq.abreviatura = 'qq'
-             LEFT JOIN inventario_existencias_producto e ON e.producto_id = qq.id AND e.sucursal_id = :suc
-             WHERE lb.activo = 1",
+            "SELECT destino.id AS destino_id, origen.id AS origen_id, origen.nombre,
+                    uo.abreviatura AS unidad_origen, ud.abreviatura AS unidad_destino,
+                    COALESCE(origen.precio_compra, 0) AS costo_origen,
+                    COALESCE(e.cantidad, 0) AS stock_origen
+             FROM productos destino
+             JOIN unidades_medida ud ON ud.id = destino.unidad_id
+             JOIN productos origen ON origen.nombre = destino.nombre AND origen.tipo = destino.tipo AND origen.activo = 1
+                AND (origen.marca_id = destino.marca_id OR (origen.marca_id IS NULL AND destino.marca_id IS NULL))
+                AND (origen.categoria_id = destino.categoria_id OR origen.categoria_id IS NULL OR destino.categoria_id IS NULL)
+             JOIN unidades_medida uo ON uo.id = origen.unidad_id
+             LEFT JOIN inventario_existencias_producto e ON e.producto_id = origen.id AND e.sucursal_id = :suc
+             WHERE destino.activo = 1 AND (
+                 (LOWER(uo.abreviatura) = 'qq' AND LOWER(ud.abreviatura) = 'lb')
+                 OR (LOWER(uo.abreviatura) = 'l' AND LOWER(ud.abreviatura) = '1/8 litro')
+             )",
             [':suc' => $sucursal]
         );
 
-        $libra = array_count_values(array_column($candidatas, 'libra_id'));
-        $quintal = array_count_values(array_column($candidatas, 'quintal_id'));
+        $destinos = array_count_values(array_column($candidatas, 'destino_id'));
+        $origenes = array_count_values(array_column($candidatas, 'origen_id'));
         $pares = [];
         foreach ($candidatas as $par) {
             // Si el catálogo tiene más de una coincidencia, no se elige un producto arbitrariamente.
-            if ($libra[$par['libra_id']] === 1 && $quintal[$par['quintal_id']] === 1) {
-                $pares[$par['libra_id']] = $par;
+            if ($destinos[$par['destino_id']] === 1 && $origenes[$par['origen_id']] === 1) {
+                $par['factor'] = self::REGLAS[strtolower($par['unidad_origen'])]['factor'];
+                $pares[$par['destino_id']] = $par;
             }
         }
         return $pares;
@@ -50,7 +56,7 @@ class FraccionamientoQuintal
     }
 
     public static function partidas(
-        int $sucursal, int $producto, float $cantidad, float $stock, bool $vence, bool $enteras = false
+        int $sucursal, int $producto, float $cantidad, float $stock, bool $enteras = false
     ): array {
         $lotes = ActiveRecord::fetchRaw(
             'SELECT l.id AS lote_id, l.codigo_lote, l.fecha_vencimiento, l.costo_unitario, e.cantidad
@@ -65,8 +71,7 @@ class FraccionamientoQuintal
         $solicitado = $cantidad;
         foreach ($lotes as $lote) {
             $fecha = $lote['fecha_vencimiento'];
-            $recepcionRapida = str_starts_with($lote['codigo_lote'] ?? '', 'REC-');
-            if (($fecha === null && $vence && !$recepcionRapida) || ($fecha !== null && $fecha < $hoy)) {
+            if ($fecha !== null && $fecha < $hoy) {
                 continue;
             }
             $disponible = $enteras ? floor((float)$lote['cantidad']) : (float)$lote['cantidad'];
@@ -82,8 +87,8 @@ class FraccionamientoQuintal
         }
 
         $disponibleSinLote = $enteras ? floor($disponibleSinLote) : $disponibleSinLote;
-        if ($vence || $cantidad > $disponibleSinLote) {
-            $vendible = round($solicitado - $cantidad + ($vence ? 0 : $disponibleSinLote), 3);
+        if ($cantidad > $disponibleSinLote) {
+            $vendible = round($solicitado - $cantidad + $disponibleSinLote, 3);
             throw new RuntimeException(
                 "Disponible para venta: {$vendible}; solicitado: {$solicitado}. Revisa el saldo y el vencimiento de los lotes."
             );
@@ -92,37 +97,36 @@ class FraccionamientoQuintal
         return $partidas;
     }
 
-    public static function abrir(int $sucursal, int $usuario, array $par, int $quintales, float $reserva): void
+    public static function abrir(int $sucursal, int $usuario, array $par, int $envases, float $reserva): void
     {
-        $origen = (int)$par['quintal_id'];
-        $destino = (int)$par['libra_id'];
+        $origen = (int)$par['origen_id'];
+        $destino = (int)$par['destino_id'];
+        $factor = $par['factor'];
         $stock = self::stockBloqueado($sucursal, $origen);
-        if ($stock < $quintales + $reserva) {
-            throw new RuntimeException('No hay suficientes quintales enteros de ' . $par['nombre'] . ' en la sucursal del turno.');
+        if ($stock < $envases + $reserva) {
+            throw new RuntimeException('No hay suficientes unidades completas (' . $par['unidad_origen'] . ') en la sucursal del turno.');
         }
         $partidas = self::partidas(
-            $sucursal, $origen, $quintales, $stock,
-            (bool)$par['quintal_vencimiento'] || (bool)$par['libra_vencimiento'],
-            true
+            $sucursal, $origen, $envases, $stock, enteras: true
         );
-        if (!Inventario::ajustarStock($sucursal, $origen, -$quintales)) {
-            throw new RuntimeException('Cambió la existencia de quintales. Revisa el carrito antes de volver a confirmar.');
+        if (!Inventario::ajustarStock($sucursal, $origen, -$envases)) {
+            throw new RuntimeException('Cambió la existencia de la presentación de origen. Revisa el carrito.');
         }
-        Inventario::ajustarStock($sucursal, $destino, $quintales * self::LIBRAS_POR_QUINTAL);
+        Inventario::ajustarStock($sucursal, $destino, $envases * $factor);
 
         $ajuste = new AjusteInventario();
         $ajuste->sucursal_id = $sucursal;
         $ajuste->usuario_id = $usuario;
         $ajuste->fecha = date('Y-m-d H:i:s');
-        $ajuste->motivo = 'Apertura de quintales para venta en libras';
+        $ajuste->motivo = 'Fraccionamiento para venta de ' . $par['unidad_origen'] . ' a ' . $par['unidad_destino'];
         $ajusteId = (int)$ajuste->crear()['id'];
 
         foreach ($partidas as $i => $partida) {
             $cantidad = (float)$partida['cantidad'];
             $loteOrigen = isset($partida['lote_id']) ? (int)$partida['lote_id'] : null;
-            $costo = (float)($partida['costo_unitario'] ?? $par['costo_quintal']);
+            $costo = (float)($partida['costo_unitario'] ?? $par['costo_origen']);
             if ($loteOrigen !== null && !Inventario::ajustarStockLote($sucursal, $loteOrigen, -$cantidad)) {
-                throw new RuntimeException('Cambió la existencia del lote de quintales.');
+                throw new RuntimeException('Cambió la existencia del lote de origen.');
             }
 
             $lote = new Lote();
@@ -132,14 +136,14 @@ class FraccionamientoQuintal
             $lote->codigo_lote = ($sinFechaDeRecepcion ? 'REC-FRACC-' : 'FRACC-') . $ajusteId . '-' . ($i + 1);
             $lote->fecha_ingreso = date('Y-m-d');
             $lote->fecha_vencimiento = $partida['fecha_vencimiento'];
-            $lote->costo_unitario = round($costo / self::LIBRAS_POR_QUINTAL, 4);
+            $lote->costo_unitario = round($costo / $factor, 4);
             $loteDestino = (int)$lote->crear()['id'];
-            $libras = $cantidad * self::LIBRAS_POR_QUINTAL;
-            Inventario::ajustarStockLote($sucursal, $loteDestino, $libras);
+            $porciones = $cantidad * $factor;
+            Inventario::ajustarStockLote($sucursal, $loteDestino, $porciones);
 
             foreach ([
                 [$origen, $loteOrigen, -$cantidad, $costo],
-                [$destino, $loteDestino, $libras, $lote->costo_unitario],
+                [$destino, $loteDestino, $porciones, $lote->costo_unitario],
             ] as [$producto, $loteId, $delta, $costoUnitario]) {
                 $detalle = new AjusteDetalle();
                 $detalle->ajuste_id = $ajusteId;

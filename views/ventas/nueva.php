@@ -49,12 +49,24 @@
     <!-- Hidden select template para JS -->
     <select id="productos-template" class="d-none">
       <?php foreach ($productos as $p): ?>
+      <?php
+      $par = $presentaciones[$p['id']] ?? null;
+      $destino = $destinosPorOrigen[$p['id']] ?? null;
+      $regla = \Models\Fraccionamiento::REGLAS[strtolower($p['unidad_abreviatura'])] ?? null;
+      ?>
       <option value="<?= $p['id'] ?>"
               data-precio-publico="<?= (float)$p['precio_publico'] ?>"
               data-precio-mayorista="<?= (float)$p['precio_mayorista'] ?>"
               data-sku="<?= s($p['sku'] ?? '') ?>"
               data-stock="<?= (float)$p['stock'] ?>"
-              data-quintales="<?= (int)floor((float)($presentaciones[$p['id']]['stock_quintal'] ?? 0)) ?>"
+              data-envases="<?= (int)floor((float)($par['stock_origen'] ?? 0)) ?>"
+              data-factor="<?= (int)($par['factor'] ?? 0) ?>"
+              data-unidad-origen="<?= s($par['unidad_origen'] ?? '') ?>"
+              data-unidad-destino="<?= s($par['unidad_destino'] ?? '') ?>"
+              data-fraccion-destino="<?= (int)($destino['destino_id'] ?? 0) ?>"
+              data-fraccion-unidad="<?= s($destino['unidad_destino'] ?? ($regla['destino'] ?? '')) ?>"
+              data-fraccion-configurar="<?= $regla && !$destino && ($_SESSION['usuario_rol'] ?? '') === 'admin'
+                  ? s(url('/productos/crear?fraccionar_desde=' . $p['id'])) : '' ?>"
               data-maneja-vencimiento="<?= (int)$p['maneja_vencimiento'] ?>">
         <?= s($p['nombre']) ?> (<?= s($p['unidad_abreviatura'] ?? '') ?>) — Stock: <?= (float)$p['stock'] ?>
       </option>
@@ -129,7 +141,7 @@
                  placeholder="Escribe el nombre o escanea el SKU del producto..." list="lista-productos-venta" autofocus>
           <datalist id="lista-productos-venta">
             <?php foreach ($productos as $p): ?>
-            <option value="<?= s($p['nombre']) ?> [SKU: <?= s($p['sku'] ?? 'S/S') ?>]" data-id="<?= $p['id'] ?>" data-sku="<?= s($p['sku'] ?? '') ?>"></option>
+            <option value="<?= s($p['nombre'] . ' (' . $p['unidad_abreviatura'] . ')') ?> [SKU: <?= s($p['sku'] ?? 'S/S') ?>]" data-id="<?= $p['id'] ?>" data-sku="<?= s($p['sku'] ?? '') ?>"></option>
             <?php endforeach; ?>
           </datalist>
           <div class="form-text mt-2"><i class="bi bi-info-circle me-1"></i>Al seleccionar un producto, se añadirá automáticamente a la lista de abajo.</div>

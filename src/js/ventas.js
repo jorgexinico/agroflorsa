@@ -78,7 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     tbody.addEventListener('input', (e) => {
-        if (e.target.matches('.venta-cantidad, .venta-precio, .venta-abrir-quintal')) {
+        if (e.target.matches('.venta-cantidad, .venta-precio, .venta-abrir-envase')) {
             const row = e.target.closest('.venta-item-row');
             validateStockRows(tbody);
             recalcRowVenta(row);
@@ -102,7 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         row.querySelector('.venta-cantidad').value = item.cantidad;
         row.querySelector('.venta-precio').value = item.precio;
-        const abrir = row.querySelector('.venta-abrir-quintal');
+        const abrir = row.querySelector('.venta-abrir-envase');
         abrir.checked = item.abrir && !abrir.disabled;
         if (item.errores.length) {
             row.classList.add('border-danger');
@@ -261,9 +261,14 @@ function addRowVenta(tbody, initialProductId = null, enfocar = true) {
           ${options}
         </select>
         <div class="mt-2"><span class="badge bg-success text-white stock-label px-3 py-2 border border-success">Stock: --</span></div>
+        <button type="button" class="btn btn-sm btn-outline-primary mt-2 venta-cambiar-presentacion d-none"></button>
+        <p class="small text-muted mt-2 mb-0 venta-presentacion-pendiente d-none">
+          <span>Falta configurar la presentación en el catálogo.</span>
+          <a class="d-none venta-configurar-presentacion" target="_blank" rel="noopener">Configurar presentación</a>
+        </p>
         <label class="form-check mt-2 venta-fraccionamiento d-none">
-          <input class="form-check-input venta-abrir-quintal" type="checkbox" value="1" disabled>
-          <span class="form-check-label small">Abrir quintales si faltan libras</span>
+          <input class="form-check-input venta-abrir-envase" type="checkbox" value="1" disabled>
+          <span class="form-check-label small">Abrir una presentación completa si falta stock</span>
           <span class="d-block small text-muted venta-fraccionamiento-disponible"></span>
         </label>
       </div>
@@ -296,6 +301,18 @@ function addRowVenta(tbody, initialProductId = null, enfocar = true) {
 
     const lastRow = tbody.lastElementChild;
     const sel = lastRow.querySelector('.venta-select');
+    const cambiar = lastRow.querySelector('.venta-cambiar-presentacion');
+    const pendiente = lastRow.querySelector('.venta-presentacion-pendiente');
+    const configurar = lastRow.querySelector('.venta-configurar-presentacion');
+    cambiar.addEventListener('click', () => {
+        sel.value = cambiar.dataset.destino;
+        lastRow.querySelector('.venta-cantidad').value = 1;
+        sel.dispatchEvent(new Event('change'));
+        const abrir = lastRow.querySelector('.venta-abrir-envase');
+        abrir.checked = !abrir.disabled;
+        validateStockRows(tbody);
+        lastRow.querySelector('.venta-cantidad').focus();
+    });
     
     if (sel) {
         sel.addEventListener('change', () => {
@@ -311,15 +328,27 @@ function addRowVenta(tbody, initialProductId = null, enfocar = true) {
             lastRow.querySelector('.venta-precio').value = precio;
             lastRow.querySelector('.stock-label').textContent = 'Stock: ' + stock;
             lastRow.dataset.maxStock = stock;
-            const quintales = Number(option.dataset.quintales) || 0;
-            const abrirQuintal = lastRow.querySelector('.venta-abrir-quintal');
-            abrirQuintal.checked = false;
-            abrirQuintal.disabled = quintales < 1;
-            abrirQuintal.name = 'abrir_quintal[' + option.value + ']';
-            lastRow.dataset.quintales = quintales;
-            lastRow.querySelector('.venta-fraccionamiento').classList.toggle('d-none', quintales < 1);
+            const envases = Number(option.dataset.envases) || 0;
+            const factor = Number(option.dataset.factor) || 0;
+            const unidadOrigen = option.dataset.unidadOrigen || '';
+            const unidadDestino = option.dataset.unidadDestino || '';
+            const abrir = lastRow.querySelector('.venta-abrir-envase');
+            abrir.checked = false;
+            abrir.disabled = envases < 1 || factor < 1;
+            abrir.name = 'abrir_envase[' + option.value + ']';
+            Object.assign(lastRow.dataset, { envases, factor, unidadOrigen, unidadDestino });
+            lastRow.querySelector('.venta-fraccionamiento').classList.toggle('d-none', abrir.disabled);
             lastRow.querySelector('.venta-fraccionamiento-disponible').textContent =
-                quintales + ' qq en stock · 1 qq = 100 lb';
+                envases + ' ' + unidadOrigen + ' en stock · 1 ' + unidadOrigen + ' = ' + factor + ' × ' + unidadDestino;
+            const destino = option.dataset.fraccionDestino || '0';
+            const unidad = option.dataset.fraccionUnidad || '';
+            cambiar.dataset.destino = destino;
+            cambiar.textContent = 'Vender por ' + unidad.toLowerCase();
+            cambiar.classList.toggle('d-none', destino === '0' || !Array.from(sel.options).some(o => o.value === destino));
+            pendiente.classList.toggle('d-none', !unidad || destino !== '0');
+            const configUrl = option.dataset.fraccionConfigurar;
+            configurar.classList.toggle('d-none', !configUrl);
+            if (configUrl) configurar.href = configUrl;
             
             validateStockRows(tbody);
             recalcRowVenta(lastRow);
@@ -345,7 +374,7 @@ function validateStockRows(tbody) {
         const producto = productoPorFila[i];
         const grupo = cantidades.get(producto) || { cantidad: 0, abrir: false };
         grupo.cantidad += Number(row.querySelector('.venta-cantidad').value) || 0;
-        grupo.abrir ||= row.querySelector('.venta-abrir-quintal').checked;
+        grupo.abrir ||= row.querySelector('.venta-abrir-envase').checked;
         cantidades.set(producto, grupo);
     });
     rows.forEach((row, i) => validateStockRow(row, cantidades.get(productoPorFila[i])));
@@ -355,10 +384,11 @@ function validateStockRow(tr, grupo) {
     const qtyInput = tr.querySelector('.venta-cantidad');
     const qty = Math.round(grupo.cantidad * 1000) / 1000;
     const stock = parseFloat(tr.dataset.maxStock) || 0;
-    const disponibles = Number(tr.dataset.quintales) || 0;
+    const disponibles = Number(tr.dataset.envases) || 0;
+    const factor = Number(tr.dataset.factor) || 0;
     const faltante = Math.max(0, Math.round((qty - stock) * 1000) / 1000);
-    const quintales = grupo.abrir ? Math.min(disponibles, Math.ceil(faltante / 100)) : 0;
-    const max = stock + quintales * 100;
+    const envases = grupo.abrir && factor > 0 ? Math.min(disponibles, Math.ceil(faltante / factor)) : 0;
+    const max = stock + envases * factor;
 
     if (qty > max) {
         qtyInput.classList.add('is-invalid');
@@ -378,8 +408,9 @@ function validateStockRow(tr, grupo) {
 
         const remaining = max - qty;
         const saldo = new Intl.NumberFormat('es-GT', { maximumFractionDigits: 3 }).format(remaining);
-        stockLabel.textContent = quintales > 0 && remaining >= 0
-            ? 'Al confirmar: ' + quintales + ' qq → ' + quintales * 100 + ' lb · Quedan ' + saldo + ' lb'
+        stockLabel.textContent = envases > 0 && remaining >= 0
+            ? 'Al confirmar: ' + envases + ' ' + tr.dataset.unidadOrigen + ' → ' + envases * factor + ' × ' +
+              tr.dataset.unidadDestino + ' · Quedan ' + saldo
             : 'Stock restante: ' + saldo;
         
         if (remaining < 0) {

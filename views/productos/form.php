@@ -9,6 +9,9 @@ $action = $accion === 'crear'
       <div class="card-header"><i class="bi bi-box-seam me-2"></i><?= s($titulo) ?></div>
       <div class="card-body">
         <?php include __DIR__ . '/../templates/alertas.php'; ?>
+        <?php if (!empty($fraccionBase)): ?>
+          <p class="text-muted small">Define los precios de venta de la porción. Al guardar, podrás seleccionarla desde Nueva Venta.</p>
+        <?php endif; ?>
         <form method="POST" action="<?= $action ?>">
           <div class="row g-3">
             <div class="col-md-8">
@@ -25,11 +28,11 @@ $action = $accion === 'crear'
             </div>
             <div class="col-md-4">
               <label class="form-label fw-semibold">Precio Público (Q) <span class="text-danger">*</span></label>
-              <input type="number" step="0.01" min="0" name="precio_publico" class="form-control" value="<?= s($producto->precio_publico) ?>" required>
+              <input type="number" step="0.01" min="0" name="precio_publico" class="form-control" value="<?= !empty($fraccionBase) ? '' : s($producto->precio_publico) ?>" required>
             </div>
             <div class="col-md-4">
               <label class="form-label fw-semibold">Precio Mayorista (Q) <span class="text-danger">*</span></label>
-              <input type="number" step="0.01" min="0" name="precio_mayorista" class="form-control" value="<?= s($producto->precio_mayorista) ?>" required>
+              <input type="number" step="0.01" min="0" name="precio_mayorista" class="form-control" value="<?= !empty($fraccionBase) ? '' : s($producto->precio_mayorista) ?>" required>
             </div>
             <div class="col-md-6">
               <label class="form-label fw-semibold">Marca</label>
