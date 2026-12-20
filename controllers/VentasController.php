@@ -103,17 +103,25 @@ class VentasController {
              FROM productos p
              JOIN unidades_medida um ON um.id = p.unidad_id
              LEFT JOIN inventario_existencias_producto iep ON iep.producto_id = p.id AND iep.sucursal_id = :suc
-             WHERE p.activo = 1 AND (iep.cantidad > 0 OR um.abreviatura = 'lb')
+             WHERE p.activo = 1
              ORDER BY p.nombre, um.abreviatura",
             [':suc' => $sucursal_id]
         );
         $productosPorId = array_column($productos, null, 'id');
-        $productos = array_values(array_filter($productos, static fn(array $producto): bool =>
+        $productos = array_filter($productosPorId, static fn(array $producto): bool =>
             $producto['stock'] > 0 || ($presentaciones[$producto['id']]['stock_quintal'] ?? 0) >= 1
-        ));
+        );
         $clientes   = Cliente::getActivos();
         $sucursales = ($rol === 'admin') ? Sucursal::getActivas() : [];
         $alertas    = [];
+        $carrito = [];
+        $erroresFila = [];
+        $erroresProducto = [];
+        $cliente_id = null;
+        $tipo_pago = 'contado';
+        $metodo = 'efectivo';
+        $tipoPrecio = 'publico';
+        $observacion = '';
         $puedeElegirFecha = $rol === 'admin';
         $ahora = new \DateTimeImmutable();
         $fechaVenta = $ahora->format('Y-m-d');
@@ -138,13 +146,30 @@ class VentasController {
             $sucursal_id = (int)$_SESSION['sucursal_id'];
             $cliente_id  = !empty($_POST['cliente_id']) ? (int)$_POST['cliente_id'] : null;
             $tipo_pago   = $_POST['tipo_pago']   ?? 'contado';
-            $observacion = htmlspecialchars(trim($_POST['observacion'] ?? ''));
+            $observacion = is_string($_POST['observacion'] ?? null) ? trim($_POST['observacion']) : '';
+            $metodo = $_POST['metodo_pago'] ?? 'efectivo';
+            $tipoPrecio = ($_POST['tipo_precio'] ?? '') === 'mayorista' ? 'mayorista' : 'publico';
 
-            $items_producto = $_POST['producto_id']     ?? [];
-            $items_cantidad  = $_POST['cantidad']         ?? [];
-            $items_precio    = $_POST['precio_unitario']  ?? [];
             $abrirQuintal    = $_POST['abrir_quintal'] ?? [];
             $token = $_POST['csrf_fraccionamiento'] ?? '';
+
+            foreach ((array)($_POST['producto_id'] ?? []) as $i => $id) {
+                $id = filter_var($id, FILTER_VALIDATE_INT) ?: 0;
+                $producto = $productosPorId[$id] ?? null;
+                $nombre = $producto['nombre'] ?? ($id > 0 ? "Producto #{$id}" : 'Producto sin seleccionar');
+                if (!$producto && $id > 0) {
+                    $guardado = ActiveRecord::fetchFirstRaw('SELECT nombre FROM productos WHERE id=:id', [':id'=>$id]);
+                    $nombre = $guardado['nombre'] ?? $nombre;
+                }
+                $cantidad = $_POST['cantidad'][$i] ?? '';
+                $precio = $_POST['precio_unitario'][$i] ?? '';
+                $carrito[] = [
+                    'id'=>$id, 'nombre'=>$nombre,
+                    'cantidad'=>is_scalar($cantidad) ? (string)$cantidad : '',
+                    'precio'=>is_scalar($precio) ? (string)$precio : '',
+                    'abrir'=>($abrirQuintal[$id] ?? '') === '1',
+                ];
+            }
 
             if (!$fechaValida) {
                 Venta::setAlerta('danger', 'Selecciona una fecha de venta válida.');
@@ -154,7 +179,7 @@ class VentasController {
                 || !hash_equals($_SESSION['venta_fraccionamiento_csrf'], $token))) {
                 Venta::setAlerta('danger', 'Actualiza la página antes de abrir un quintal.');
                 $alertas = Venta::getAlertas();
-            } elseif (empty($items_producto)) {
+            } elseif (!$carrito) {
                 Venta::setAlerta('danger', 'Agrega al menos un producto a la venta');
                 $alertas = Venta::getAlertas();
             } else {
@@ -163,18 +188,27 @@ class VentasController {
 
                 try {
                     $cantidadesPorProducto = [];
-                    foreach ($items_producto as $i => $prod_id) {
-                        $prod_id  = (int)$prod_id;
-                        $cantidad = (float)($items_cantidad[$i] ?? 0);
-                        if ($prod_id <= 0 || $cantidad <= 0) continue;
-
-                        if (!is_finite($cantidad) || abs($cantidad - round($cantidad, 3)) > 0.0000001) {
-                            throw new \RuntimeException('La cantidad debe tener como máximo tres decimales.');
+                    foreach ($carrito as $i => $fila) {
+                        $prod_id = $fila['id'];
+                        $producto = $productosPorId[$prod_id] ?? null;
+                        $cantidad = (float)$fila['cantidad'];
+                        $precio = (float)$fila['precio'];
+                        if (!$producto) {
+                            $erroresFila[$i][] = 'No está disponible en el catálogo de ventas.';
+                            continue;
                         }
-                        $cantidadesPorProducto[$prod_id] = round(($cantidadesPorProducto[$prod_id] ?? 0) + $cantidad, 3);
-                    }
-                    if (!$cantidadesPorProducto) {
-                        throw new \RuntimeException('Agrega al menos un producto a la venta.');
+                        $costo = (float)$producto['precio_compra'];
+                        if (!preg_match('/\A(?:\d{1,15}(?:\.\d{1,3})?|\.\d{1,3})\z/', $fila['cantidad']) || $cantidad <= 0) {
+                            $erroresFila[$i][] = 'Ingresa una cantidad positiva con hasta tres decimales.';
+                        } else {
+                            $cantidadesPorProducto[$prod_id] = round(($cantidadesPorProducto[$prod_id] ?? 0) + $cantidad, 3);
+                        }
+                        if (!preg_match('/\A(?:\d{1,10}(?:\.\d{1,2})?|\.\d{1,2})\z/', $fila['precio'])) {
+                            $erroresFila[$i][] = 'Ingresa un precio válido con hasta dos decimales.';
+                        } elseif ($precio < $costo) {
+                            $erroresFila[$i][] = "El precio ingresado es " . formatMoney($precio)
+                                . ' y el costo es ' . formatMoney($costo) . '.';
+                        }
                     }
 
                     ksort($cantidadesPorProducto);
@@ -193,23 +227,42 @@ class VentasController {
                         );
                         if (!$turno) throw new \RuntimeException('Abre un turno en esta sucursal para convertir existencias.');
 
-                        FraccionamientoQuintal::abrir(
-                            $sucursal_id,
-                            (int)$_SESSION['usuario_id'],
-                            $par,
-                            (int)ceil($faltante / FraccionamientoQuintal::LIBRAS_POR_QUINTAL),
-                            $cantidadesPorProducto[$par['quintal_id']] ?? 0
-                        );
+                        try {
+                            FraccionamientoQuintal::abrir(
+                                $sucursal_id, (int)$_SESSION['usuario_id'], $par,
+                                (int)ceil($faltante / FraccionamientoQuintal::LIBRAS_POR_QUINTAL),
+                                $cantidadesPorProducto[$par['quintal_id']] ?? 0
+                            );
+                        } catch (\RuntimeException $e) {
+                            if ($e instanceof \PDOException) throw $e;
+                            $erroresProducto[$prod_id][] = $e->getMessage();
+                        }
                     }
 
+                    $lotesPorProducto = [];
                     foreach ($cantidadesPorProducto as $prod_id => $cantidad) {
                         $stock = Inventario::getStock($sucursal_id, $prod_id);
+                        if (isset($erroresProducto[$prod_id])) continue;
                         if ($stock < $cantidad) {
-                            $prod = Producto::find($prod_id);
-                            throw new \Exception(
-                                "Stock insuficiente para «{$prod->nombre}»: disponible {$stock}, solicitado {$cantidad}"
-                            );
+                            $erroresProducto[$prod_id][] = "Stock insuficiente en esta sucursal. Disponible: {$stock}; solicitado: {$cantidad}.";
+                            continue;
                         }
+                        $lotesPorProducto[$prod_id] = strtolower($productosPorId[$prod_id]['unidad_abreviatura']) === 'lb'
+                            || isset($quintalesVinculados[$prod_id])
+                            || Inventario::tieneLotesRecepcionRapida($sucursal_id, $prod_id);
+                        if ($lotesPorProducto[$prod_id]) {
+                            try {
+                                $actual = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
+                                // Las existencias sin fecha o sin lote registrado también cuentan en ventas.
+                                FraccionamientoQuintal::partidas($sucursal_id, $prod_id, $cantidad, $actual, vence: false);
+                            } catch (\RuntimeException $e) {
+                                if ($e instanceof \PDOException) throw $e;
+                                $erroresProducto[$prod_id][] = $e->getMessage();
+                            }
+                        }
+                    }
+                    if ($erroresFila || $erroresProducto) {
+                        throw new \RuntimeException('Revisa los productos marcados y vuelve a confirmar la venta.');
                     }
 
                     // ─── Crear encabezado de venta ───
@@ -218,7 +271,7 @@ class VentasController {
                     $venta->sucursal_id = $sucursal_id;
                     $venta->cliente_id  = $cliente_id;
                     $venta->tipo_pago   = $tipo_pago;
-                    $venta->observacion = $observacion;
+                    $venta->observacion = s($observacion);
                     $venta->estado      = 'emitida';
                     $venta->fecha       = $fechaVenta . ' ' . $ahora->format('H:i:s');
                     $venta->total       = 0;
@@ -228,40 +281,26 @@ class VentasController {
                     $totalVenta = 0;
 
                     // ─── Crear detalle y descontar inventario ───
-                    foreach ($items_producto as $i => $prod_id) {
-                        $prod_id  = (int)$prod_id;
-                        $cantidad = (float)($items_cantidad[$i] ?? 0);
-                        $precio   = (float)($items_precio[$i]   ?? 0);
-
-                        if ($prod_id <= 0 || $cantidad <= 0) continue;
+                    foreach ($carrito as $fila) {
+                        $prod_id = $fila['id'];
+                        $cantidad = (float)$fila['cantidad'];
+                        $precio = (float)$fila['precio'];
 
                         $subtotal    = round($cantidad * $precio, 2);
                         $totalVenta += $subtotal;
 
                         // Costo unitario del último movimiento de compra
-                        $costoUnitario = Inventario::getCostoUnitario($prod_id);
-
-                        // ─── VALIDACIÓN: No vender por debajo del costo ───
-                        if ($precio < $costoUnitario) {
-                            $prod = Producto::find($prod_id);
-                            throw new \Exception(
-                                "Precio insuficiente para «{$prod->nombre}»: el costo es Q" . number_format($costoUnitario, 2) . " y el precio de venta es Q" . number_format($precio, 2)
-                            );
-                        }
-
-                        $producto = $productosPorId[$prod_id] ?? [];
-                        $controlarLotes = strtolower($producto['unidad_abreviatura'] ?? '') === 'lb'
-                            || isset($quintalesVinculados[$prod_id])
-                            || Inventario::tieneLotesRecepcionRapida($sucursal_id, $prod_id);
+                        $costoUnitario = (float)$productosPorId[$prod_id]['precio_compra'];
                         $partidas = [['lote_id' => null, 'cantidad' => $cantidad]];
-                        if ($controlarLotes) {
+                        if ($lotesPorProducto[$prod_id]) {
                             $stock = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
                             $partidas = FraccionamientoQuintal::partidas(
-                                $sucursal_id, $prod_id, $cantidad, $stock, (bool)($producto['maneja_vencimiento'] ?? false)
+                                $sucursal_id, $prod_id, $cantidad, $stock, vence: false
                             );
                         }
                         if (!Inventario::ajustarStock($sucursal_id, $prod_id, -$cantidad)) {
-                            throw new \RuntimeException('Cambió la existencia de un producto. Revisa el carrito antes de confirmar.');
+                            $erroresProducto[$prod_id][] = 'Cambió la existencia disponible. Revisa la cantidad.';
+                            throw new \RuntimeException('Revisa los productos marcados y vuelve a confirmar la venta.');
                         }
 
                         $subtotalAsignado = 0.0;
@@ -270,7 +309,8 @@ class VentasController {
                             $cantidadPartida = (float)$partida['cantidad'];
                             $loteId = isset($partida['lote_id']) ? (int)$partida['lote_id'] : null;
                             if ($loteId !== null && !Inventario::ajustarStockLote($sucursal_id, $loteId, -$cantidadPartida)) {
-                                throw new \RuntimeException('Cambió la existencia de un lote. Revisa el carrito antes de confirmar.');
+                                $erroresProducto[$prod_id][] = 'Cambió la existencia del lote. Revisa la cantidad.';
+                                throw new \RuntimeException('Revisa los productos marcados y vuelve a confirmar la venta.');
                             }
 
                             $cantidadAsignada += $cantidadPartida;
@@ -302,7 +342,6 @@ class VentasController {
 
                     // ─── Registrar pago de contado ───
                     if ($tipo_pago === 'contado') {
-                        $metodo = $_POST['metodo_pago'] ?? 'efectivo';
                         $pago           = new PagoVenta();
                         $pago->venta_id = $venta_id;
                         $pago->metodo   = $metodo;
@@ -322,15 +361,27 @@ class VentasController {
                     }
 
                     $db->commit();
-                    redirectTo('/ventas/detalle?id=' . $venta_id);
+                    redirectTo('/ventas/detalle?id=' . $venta_id . '&registrada=1');
 
-                } catch (\Exception $e) {
-                    $db->rollBack();
-                    Venta::setAlerta('danger', $e->getMessage());
+                } catch (\Throwable $e) {
+                    if ($db->inTransaction()) $db->rollBack();
+                    $mensaje = $e instanceof \RuntimeException && !($e instanceof \PDOException)
+                        ? $e->getMessage()
+                        : 'No se pudo guardar la venta. El carrito se conservó para que puedas reintentar.';
+                    Venta::setAlerta('danger', s($mensaje));
                     $alertas = Venta::getAlertas();
                 }
             }
         }
+
+        foreach ($carrito as $i => &$fila) {
+            $fila['errores'] = array_merge($erroresFila[$i] ?? [], $erroresProducto[$fila['id']] ?? []);
+            if (isset($productosPorId[$fila['id']]) && $productosPorId[$fila['id']]['stock'] <= 0
+                && ($presentaciones[$fila['id']]['stock_quintal'] ?? 0) < 1) {
+                $productos[$fila['id']] = $productosPorId[$fila['id']];
+            }
+        }
+        unset($fila);
 
         $router->render('ventas/nueva', [
             'titulo'    => 'Nueva Venta',
@@ -341,6 +392,12 @@ class VentasController {
             'alertas'   => $alertas,
             'puedeElegirFecha' => $puedeElegirFecha,
             'fechaVenta'      => $fechaVenta,
+            'carrito' => $carrito,
+            'clienteId' => $cliente_id,
+            'tipoPago' => $tipo_pago,
+            'metodoPago' => $metodo,
+            'tipoPrecio' => $tipoPrecio,
+            'observacion' => $observacion,
             'catalogoRecepcion' => Producto::fetchRaw(
                 'SELECT p.id,p.nombre,p.sku,p.precio_publico,p.precio_mayorista,
                         u.abreviatura AS unidad_abreviatura

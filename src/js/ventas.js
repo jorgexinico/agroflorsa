@@ -86,39 +86,41 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // ── GESTIÓN DE CARRITO (localStorage) ──
-    const cartItems = JSON.parse(localStorage.getItem('agro_cart') || '[]');
+    const carritoEnviado = document.getElementById('carrito-venta-enviado');
+    const cartItems = carritoEnviado
+        ? JSON.parse(carritoEnviado.textContent)
+        : JSON.parse(localStorage.getItem('agro_cart') || '[]');
     const btnClearLocal = document.getElementById('btn-clear-cart-local');
 
-    if (cartItems.length > 0) {
-        // Limpiar la fila inicial vacía si existe
-        tbody.innerHTML = '';
-        
-        cartItems.forEach(item => {
-            addRowVenta(tbody, item.id);
-        });
-
-        // Mostrar botón de vaciar
-        if (btnClearLocal) {
-            btnClearLocal.classList.remove('d-none');
-            btnClearLocal.addEventListener('click', () => {
-                localStorage.removeItem('agro_cart');
-                window.location.reload();
-            });
+    for (const item of cartItems) {
+        const row = addRowVenta(tbody, item.id, !carritoEnviado);
+        if (!carritoEnviado || !row) continue;
+        const select = row.querySelector('.venta-select');
+        if (item.id && select.value !== String(item.id)) {
+            select.add(new Option(item.nombre, item.id, true, true));
+            select.dispatchEvent(new Event('change'));
         }
-    } else {
-        // La tabla inicia vacía para obligar el uso del buscador
-        // addRowVenta(tbody); 
+        row.querySelector('.venta-cantidad').value = item.cantidad;
+        row.querySelector('.venta-precio').value = item.precio;
+        const abrir = row.querySelector('.venta-abrir-quintal');
+        abrir.checked = item.abrir && !abrir.disabled;
+        if (item.errores.length) {
+            row.classList.add('border-danger');
+            const alerta = row.querySelector('.venta-error-fila');
+            alerta.textContent = item.nombre + ': ' + item.errores.join(' ');
+            alerta.hidden = false;
+        }
+        recalcRowVenta(row);
     }
-
-    // Limpiar carrito al enviar el formulario (o al tener éxito)
-    const ventaForm = document.getElementById('form-nueva-venta');
-    ventaForm?.addEventListener('submit', () => {
-        // Solo limpiamos si el formulario es válido
-        if (ventaForm.checkValidity()) {
+    if (cartItems.length) {
+        validateStockRows(tbody);
+        recalcTotalVenta();
+        btnClearLocal?.classList.remove('d-none');
+        btnClearLocal?.addEventListener('click', () => {
             localStorage.removeItem('agro_cart');
-        }
-    });
+            window.location.assign(window.location.pathname);
+        });
+    }
 
     // ── Ocultar/mostrar método de pago ────────────────────
     const tipoPago = document.getElementById('tipo-pago');
@@ -128,6 +130,8 @@ document.addEventListener('DOMContentLoaded', () => {
             metodoPagoWrap.style.display = this.value === 'contado' ? '' : 'none';
         }
     });
+
+    tipoPago?.dispatchEvent(new Event('change'));
 
     // Cambiar tipo de precio en masa
     const tipoPrecioSelector = document.getElementById('tipo-precio');
@@ -237,7 +241,7 @@ function actualizarProductoRecibido(tbody, producto, stock) {
 }
 
 // ── Agregar fila ─────────────────────────────────────────
-function addRowVenta(tbody, initialProductId = null) {
+function addRowVenta(tbody, initialProductId = null, enfocar = true) {
     const selectTemplate = document.getElementById('productos-template');
     if (!selectTemplate) return;
 
@@ -285,6 +289,7 @@ function addRowVenta(tbody, initialProductId = null) {
       <div class="col-4 col-md-1 text-end">
         <button type="button" class="btn btn-outline-danger btn-remove-row w-100 w-md-auto py-2"><i class="bi bi-trash fs-5"></i></button>
       </div>
+      <div class="col-12 small text-danger venta-error-fila mt-2" role="alert" hidden></div>
     </div>`;
 
     tbody.insertAdjacentHTML('beforeend', rowHtml);
@@ -325,9 +330,10 @@ function addRowVenta(tbody, initialProductId = null) {
         if (initialProductId) {
             sel.dispatchEvent(new Event('change'));
             // Focus en cantidad
-            setTimeout(() => lastRow.querySelector('.venta-cantidad')?.focus(), 50);
+            if (enfocar) setTimeout(() => lastRow.querySelector('.venta-cantidad')?.focus(), 50);
         }
     }
+    return lastRow;
 }
 
 // ── Validar Stock en la fila ──

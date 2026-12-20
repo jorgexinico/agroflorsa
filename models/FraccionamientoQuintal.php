@@ -62,6 +62,7 @@ class FraccionamientoQuintal
         $disponibleSinLote = max(0, round($stock - array_sum(array_column($lotes, 'cantidad')), 3));
         $hoy = date('Y-m-d');
         $partidas = [];
+        $solicitado = $cantidad;
         foreach ($lotes as $lote) {
             $fecha = $lote['fecha_vencimiento'];
             $recepcionRapida = str_starts_with($lote['codigo_lote'] ?? '', 'REC-');
@@ -82,7 +83,10 @@ class FraccionamientoQuintal
 
         $disponibleSinLote = $enteras ? floor($disponibleSinLote) : $disponibleSinLote;
         if ($vence || $cantidad > $disponibleSinLote) {
-            throw new RuntimeException('No hay suficiente existencia utilizable por lote para completar la operación.');
+            $vendible = round($solicitado - $cantidad + ($vence ? 0 : $disponibleSinLote), 3);
+            throw new RuntimeException(
+                "Disponible para venta: {$vendible}; solicitado: {$solicitado}. Revisa el saldo y el vencimiento de los lotes."
+            );
         }
         $partidas[] = ['lote_id' => null, 'fecha_vencimiento' => null, 'costo_unitario' => null, 'cantidad' => $cantidad];
         return $partidas;

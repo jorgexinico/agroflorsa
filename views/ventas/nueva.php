@@ -10,6 +10,15 @@
   <div class="card-header"><i class="bi bi-cart-plus me-2 text-success"></i>Nueva Venta</div>
   <div class="card-body">
     <?php include __DIR__ . '/../templates/alertas.php'; ?>
+    <?php if (array_filter(array_column($carrito, 'errores'))): ?>
+    <ul class="small text-danger mb-3">
+      <?php foreach ($carrito as $fila): ?>
+        <?php if ($fila['errores']): ?>
+          <li><strong><?= s($fila['nombre']) ?></strong> <?= s(implode(' ', $fila['errores'])) ?></li>
+        <?php endif; ?>
+      <?php endforeach; ?>
+    </ul>
+    <?php endif; ?>
 
     <div class="row align-items-center mb-3">
       <div class="col-md-6">
@@ -31,7 +40,11 @@
       <?php endif; ?>
     </div>
 
-    <template id="productos-data" data-productos='<?= json_encode($productos) ?>'></template>
+    <?php if ($carrito): ?>
+    <script id="carrito-venta-enviado" type="application/json"><?= json_encode(
+        $carrito, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE
+    ) ?></script>
+    <?php endif; ?>
 
     <!-- Hidden select template para JS -->
     <select id="productos-template" class="d-none">
@@ -58,32 +71,32 @@
           <select name="cliente_id" class="form-select">
             <option value="">Consumidor final</option>
             <?php foreach ($clientes as $c): ?>
-            <option value="<?= $c->id ?>"><?= s($c->nombre) ?></option>
+            <option value="<?= $c->id ?>" <?= $c->id === $clienteId ? 'selected' : '' ?>><?= s($c->nombre) ?></option>
             <?php endforeach; ?>
           </select>
         </div>
         <!-- Radios / Select para Tipo de Precio -->
         <div class="col-12 col-md-3">
           <label class="form-label fw-semibold">Tipo de Precio</label>
-          <select id="tipo-precio" class="form-select text-primary fw-bold">
+          <select id="tipo-precio" name="tipo_precio" class="form-select text-primary fw-bold">
             <option value="publico">Precio Público</option>
-            <option value="mayorista">Precio Mayorista</option>
+            <option value="mayorista" <?= $tipoPrecio === 'mayorista' ? 'selected' : '' ?>>Precio Mayorista</option>
           </select>
         </div>
         <div class="col-12 col-md-2">
           <label class="form-label fw-semibold">Tipo pago</label>
           <select name="tipo_pago" id="tipo-pago" class="form-select">
             <option value="contado">Contado</option>
-            <option value="credito">Crédito</option>
+            <option value="credito" <?= $tipoPago === 'credito' ? 'selected' : '' ?>>Crédito</option>
           </select>
         </div>
         <div class="col-12 col-md-2" id="metodo-pago-wrap">
           <label class="form-label fw-semibold">Método de pago</label>
           <select name="metodo_pago" class="form-select">
             <option value="efectivo">Efectivo</option>
-            <option value="transferencia">Transferencia</option>
-            <option value="tarjeta">Tarjeta</option>
-            <option value="otro">Otro</option>
+            <option value="transferencia" <?= $metodoPago === 'transferencia' ? 'selected' : '' ?>>Transferencia</option>
+            <option value="tarjeta" <?= $metodoPago === 'tarjeta' ? 'selected' : '' ?>>Tarjeta</option>
+            <option value="otro" <?= $metodoPago === 'otro' ? 'selected' : '' ?>>Otro</option>
           </select>
         </div>
         <?php if ($puedeElegirFecha): ?>
@@ -95,7 +108,7 @@
         <?php endif; ?>
         <div class="<?= $puedeElegirFecha ? 'col-12 col-md-8' : 'col-12' ?>">
           <label class="form-label fw-semibold">Observación</label>
-          <input type="text" name="observacion" class="form-control" placeholder="Opcional">
+          <input type="text" name="observacion" class="form-control" value="<?= s($observacion) ?>" placeholder="Opcional">
         </div>
       </div>
 

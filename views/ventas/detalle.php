@@ -1,4 +1,7 @@
 <?php // views/ventas/detalle.php ?>
+<?php if (($_GET['registrada'] ?? '') === '1'): ?>
+<script>try { localStorage.removeItem('agro_cart'); } catch {}</script>
+<?php endif; ?>
 
 <?php if (!empty($_GET['ok']) && $_GET['ok'] === 'anulada'): ?>
 <div class="alert alert-warning alert-dismissible fade show" role="alert">
