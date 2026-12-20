@@ -41,10 +41,15 @@ class Inventario extends ActiveRecord {
      * Devuelve false si el desembolso provocaría stock negativo.
      */
     public static function ajustarStock(int $sucursal_id, int $producto_id, float $delta): bool {
-        $stockActual = self::getStock($sucursal_id, $producto_id);
-
-        if ($stockActual + $delta < 0) {
-            return false; // Stock insuficiente
+        if ($delta < 0) {
+            $stmt = self::getDB()->prepare(
+                'UPDATE inventario_existencias_producto SET cantidad = cantidad - :salida
+                 WHERE sucursal_id = :suc AND producto_id = :prod AND cantidad >= :minimo'
+            );
+            $stmt->execute([
+                ':salida' => -$delta, ':suc' => $sucursal_id, ':prod' => $producto_id, ':minimo' => -$delta
+            ]);
+            return $stmt->rowCount() === 1;
         }
 
         $existe = self::fetchFirstRaw(
@@ -75,6 +80,17 @@ class Inventario extends ActiveRecord {
      * Agrega (positivo) o descuenta (negativo) stock de un lote específico.
      */
     public static function ajustarStockLote(int $sucursal_id, int $lote_id, float $delta): bool {
+        if ($delta < 0) {
+            $stmt = self::getDB()->prepare(
+                'UPDATE inventario_existencias_lote SET cantidad = cantidad - :salida
+                 WHERE sucursal_id = :suc AND lote_id = :lote AND cantidad >= :minimo'
+            );
+            $stmt->execute([
+                ':salida' => -$delta, ':suc' => $sucursal_id, ':lote' => $lote_id, ':minimo' => -$delta
+            ]);
+            return $stmt->rowCount() === 1;
+        }
+
         $existe = self::fetchFirstRaw(
             "SELECT id, cantidad FROM inventario_existencias_lote
              WHERE sucursal_id = :suc AND lote_id = :lote",
@@ -82,8 +98,6 @@ class Inventario extends ActiveRecord {
         );
 
         if ($existe) {
-            if ($existe['cantidad'] + $delta < 0) return false;
-            
             self::ejecutar(
                 "UPDATE inventario_existencias_lote
                  SET cantidad = cantidad + :delta
@@ -91,7 +105,6 @@ class Inventario extends ActiveRecord {
                 [':delta' => $delta, ':id' => $existe['id']]
             );
         } else {
-            if ($delta < 0) return false;
             self::ejecutar(
                 "INSERT INTO inventario_existencias_lote (sucursal_id, lote_id, cantidad)
                  VALUES (:suc, :lote, :cant)",
@@ -128,6 +141,16 @@ class Inventario extends ActiveRecord {
             [':prod' => $producto_id]
         );
         return (float)($row['precio_compra'] ?? 0);
+    }
+
+    public static function tieneLotesRecepcionRapida(int $sucursal, int $producto): bool {
+        return self::fetchFirstRaw(
+            "SELECT e.id FROM inventario_existencias_lote e
+             JOIN lotes l ON l.id=e.lote_id
+             WHERE e.sucursal_id=:suc AND l.producto_id=:prod AND e.cantidad>0
+             AND l.codigo_lote LIKE 'REC-%' LIMIT 1",
+            [':suc' => $sucursal, ':prod' => $producto]
+        ) !== null;
     }
 
     /**

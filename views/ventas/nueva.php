@@ -41,13 +41,17 @@
               data-precio-mayorista="<?= (float)$p['precio_mayorista'] ?>"
               data-sku="<?= s($p['sku'] ?? '') ?>"
               data-stock="<?= (float)$p['stock'] ?>"
+              data-quintales="<?= (int)floor((float)($presentaciones[$p['id']]['stock_quintal'] ?? 0)) ?>"
               data-maneja-vencimiento="<?= (int)$p['maneja_vencimiento'] ?>">
         <?= s($p['nombre']) ?> (<?= s($p['unidad_abreviatura'] ?? '') ?>) — Stock: <?= (float)$p['stock'] ?>
       </option>
       <?php endforeach; ?>
     </select>
 
-    <form method="POST" action="">
+    <form id="form-nueva-venta" method="POST" action="">
+      <?php if ($presentaciones): ?>
+      <input type="hidden" name="csrf_fraccionamiento" value="<?= s($csrfFraccionamiento) ?>">
+      <?php endif; ?>
       <div class="row g-3 mb-4">
         <div class="col-12 col-md-5">
           <label class="form-label fw-semibold">Cliente</label>
@@ -99,9 +103,12 @@
       <div class="card border mb-3">
         <div class="card-header bg-light d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2">
           <span class="fw-semibold">Productos</span>
-          <button type="button" id="btn-add-item" class="btn btn-sm btn-outline-success w-100 w-sm-auto">
-            <i class="bi bi-plus-circle me-1"></i>Agregar producto
-          </button>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" id="btn-recepcion-rapida" class="btn btn-sm btn-outline-primary">Registrar entrada rápida</button>
+            <button type="button" id="btn-add-item" class="btn btn-sm btn-outline-success">
+              <i class="bi bi-plus-circle me-1"></i>Agregar producto
+            </button>
+          </div>
         </div>
         <div class="mb-4 bg-light p-3 rounded border sticky-top shadow-sm z-3" style="top: 15px;">
           <label class="form-label fw-bold text-success"><i class="bi bi-search me-1"></i>Buscador de Productos (Nombre o SKU)</label>
@@ -114,6 +121,7 @@
           </datalist>
           <div class="form-text mt-2"><i class="bi bi-info-circle me-1"></i>Al seleccionar un producto, se añadirá automáticamente a la lista de abajo.</div>
         </div>
+        <p id="recepcion-venta-aviso" class="small text-success px-3" role="status"></p>
 
         <!-- Estilos para la vista móvil híbrida -->
         <style>
@@ -172,7 +180,51 @@
         </div>
       </div>
     </form>
+    <dialog id="recepcion-rapida" class="border rounded-3 p-0 shadow" style="width:min(32rem, calc(100% - 2rem))"
+            aria-labelledby="recepcion-rapida-titulo">
+      <form id="form-recepcion-rapida" class="p-3 p-sm-4" method="post" action="<?= s(url('/ventas/recepcion-rapida')) ?>">
+        <h2 id="recepcion-rapida-titulo" class="h5">Registrar entrada rápida</h2>
+        <p class="small text-muted">Ingresa lo que ya recibiste en la sucursal del turno. Podrás facturarlo después en Compras.</p>
+        <input type="hidden" name="csrf" value="<?= s($csrfRecepcion) ?>">
+        <input type="hidden" name="clave" value="<?= s($claveRecepcion) ?>">
+        <label for="recepcion-producto" class="form-label">Producto</label>
+        <select id="recepcion-producto" name="producto_id" class="form-select" required>
+          <option value="">Selecciona un producto</option>
+          <?php foreach ($catalogoRecepcion as $producto): ?>
+            <option value="<?= (int)$producto['id'] ?>" data-sku="<?= s($producto['sku'] ?? '') ?>"
+                    data-precio-publico="<?= (float)$producto['precio_publico'] ?>"
+                    data-precio-mayorista="<?= (float)$producto['precio_mayorista'] ?>">
+              <?= s($producto['nombre'] . ' (' . $producto['unidad_abreviatura'] . ')') ?>
+            </option>
+          <?php endforeach; ?>
+        </select>
+        <div class="row g-3 mt-1">
+          <div class="col-sm-6">
+            <label for="recepcion-cantidad" class="form-label">Cantidad recibida</label>
+            <input type="number" min="0.001" step="0.001" id="recepcion-cantidad" name="cantidad" class="form-control" required>
+          </div>
+          <div class="col-sm-6">
+            <label for="recepcion-vencimiento" class="form-label">Vencimiento (opcional)</label>
+            <input type="date" id="recepcion-vencimiento" name="vencimiento" class="form-control">
+          </div>
+          <div class="col-12">
+            <label for="recepcion-proveedor" class="form-label">Proveedor</label>
+            <select id="recepcion-proveedor" name="proveedor_id" class="form-select">
+              <option value="0">Indicar después</option>
+              <?php foreach ($proveedoresRecepcion as $proveedor): ?>
+                <option value="<?= (int)$proveedor->id ?>"><?= s($proveedor->nombre) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+        </div>
+        <p id="recepcion-error" class="text-danger small mt-2 mb-0" role="alert"></p>
+        <div class="d-flex justify-content-end gap-2 mt-3">
+          <button type="button" id="btn-cancelar-recepcion" class="btn btn-outline-secondary">Cerrar</button>
+          <button type="submit" class="btn btn-primary">Registrar entrada</button>
+        </div>
+      </form>
+    </dialog>
   </div>
 </div>
 
-<script src="<?= asset('build/js/ventas.js') ?>?v=<?= time() ?>"></script>
+<script src="<?= s(asset('build/js/ventas.js') . '&t=' . filemtime(__DIR__ . '/../../public/build/js/ventas.js')) ?>"></script>

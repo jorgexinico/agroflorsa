@@ -16,15 +16,24 @@
       <thead><tr><th>Fecha</th><th>Proveedor</th><th class="d-none-mobile">Sucursal</th><th class="d-none-mobile">Estado</th><th class="text-end">Total</th></tr></thead>
       <tbody>
         <?php foreach ($compras as $c): ?>
+        <?php $pendiente = $c['estado'] === 'borrador' && str_starts_with($c['observacion'] ?? '', \Controllers\RecepcionesController::PREFIJO); ?>
+        <?php $estado = $pendiente ? 'Recepción #' . $c['id'] . ' sin factura' : $c['estado']; ?>
         <tr class="tr-clickable" data-compra-id="<?= $c['id'] ?>" onclick="toggleDetalle(<?= $c['id'] ?>, this)">
           <td class="text-muted small"><?= date('d/m/Y H:i', strtotime($c['fecha'])) ?></td>
           <td>
             <?= s($c['proveedor_nombre'] ?? 'Sin proveedor') ?>
-            <div class="d-block d-sm-none small text-muted"><?= s($c['estado']) ?></div>
+            <div class="d-block d-sm-none small text-muted"><?= s($estado) ?></div>
           </td>
           <td class="d-none-mobile"><?= s($c['sucursal_nombre']) ?></td>
-          <td class="d-none-mobile"><span class="badge bg-<?= $c['estado']==='recibida'?'success':'secondary' ?>"><?= s($c['estado']) ?></span></td>
-          <td class="text-end fw-semibold"><?= formatMoney((float)$c['total']) ?></td>
+          <td class="d-none-mobile"><span class="badge bg-<?= $c['estado']==='recibida'?'success':'secondary' ?>"><?= s($estado) ?></span></td>
+          <td class="text-end fw-semibold">
+            <?php if ($pendiente): ?>
+              <a class="btn btn-sm btn-outline-primary" href="<?= s(url('/compras/facturar-recepcion?id=' . $c['id'])) ?>"
+                 onclick="event.stopPropagation()">Vincular factura</a>
+            <?php else: ?>
+              <?= formatMoney((float)$c['total']) ?>
+            <?php endif; ?>
+          </td>
         </tr>
         <?php endforeach; ?>
         <?php if (empty($compras)): ?>

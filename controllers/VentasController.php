@@ -9,6 +9,7 @@ use Models\Turno;
 use Models\Producto;
 use Models\Cliente;
 use Models\Inventario;
+use Models\FraccionamientoQuintal;
 use Models\CuentaPorCobrar;
 use Models\Sucursal;
 use Model\ActiveRecord;
@@ -89,25 +90,37 @@ class VentasController {
         $sucursal_id = (int)($_SESSION['sucursal_id'] ?? 0);
         
         // Si es admin, puede elegir otra sucursal vía GET para ver stock
-        if ($rol === 'admin' && isset($_GET['sucursal_id'])) {
+        if ($_SERVER['REQUEST_METHOD'] === 'GET' && $rol === 'admin' && isset($_GET['sucursal_id'])) {
             $sucursal_id = (int)$_GET['sucursal_id'];
         }
 
+        $presentaciones = $sucursal_id === (int)($_SESSION['sucursal_id'] ?? 0)
+            ? FraccionamientoQuintal::presentaciones($sucursal_id)
+            : [];
+        $quintalesVinculados = array_fill_keys(array_column($presentaciones, 'quintal_id'), true);
         $productos = Producto::fetchRaw(
-            "SELECT p.*, um.abreviatura AS unidad_abreviatura, iep.cantidad AS stock
+            "SELECT p.*, um.abreviatura AS unidad_abreviatura, COALESCE(iep.cantidad, 0) AS stock
              FROM productos p
              JOIN unidades_medida um ON um.id = p.unidad_id
-             JOIN inventario_existencias_producto iep ON iep.producto_id = p.id
-             WHERE iep.sucursal_id = :suc AND iep.cantidad > 0 AND p.activo = 1
-             ORDER BY p.nombre ASC",
+             LEFT JOIN inventario_existencias_producto iep ON iep.producto_id = p.id AND iep.sucursal_id = :suc
+             WHERE p.activo = 1 AND (iep.cantidad > 0 OR um.abreviatura = 'lb')
+             ORDER BY p.nombre, um.abreviatura",
             [':suc' => $sucursal_id]
         );
+        $productosPorId = array_column($productos, null, 'id');
+        $productos = array_values(array_filter($productos, static fn(array $producto): bool =>
+            $producto['stock'] > 0 || ($presentaciones[$producto['id']]['stock_quintal'] ?? 0) >= 1
+        ));
         $clientes   = Cliente::getActivos();
         $sucursales = ($rol === 'admin') ? Sucursal::getActivas() : [];
         $alertas    = [];
         $puedeElegirFecha = $rol === 'admin';
         $ahora = new \DateTimeImmutable();
         $fechaVenta = $ahora->format('Y-m-d');
+        if ($presentaciones && empty($_SESSION['venta_fraccionamiento_csrf'])) {
+            $_SESSION['venta_fraccionamiento_csrf'] = bin2hex(random_bytes(32));
+        }
+        $_SESSION['recepcion_venta_csrf'] ??= bin2hex(random_bytes(32));
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fechaValida = true;
@@ -130,9 +143,16 @@ class VentasController {
             $items_producto = $_POST['producto_id']     ?? [];
             $items_cantidad  = $_POST['cantidad']         ?? [];
             $items_precio    = $_POST['precio_unitario']  ?? [];
+            $abrirQuintal    = $_POST['abrir_quintal'] ?? [];
+            $token = $_POST['csrf_fraccionamiento'] ?? '';
 
             if (!$fechaValida) {
                 Venta::setAlerta('danger', 'Selecciona una fecha de venta válida.');
+                $alertas = Venta::getAlertas();
+            } elseif ($abrirQuintal && (!is_array($abrirQuintal) || !is_string($token)
+                || empty($_SESSION['venta_fraccionamiento_csrf'])
+                || !hash_equals($_SESSION['venta_fraccionamiento_csrf'], $token))) {
+                Venta::setAlerta('danger', 'Actualiza la página antes de abrir un quintal.');
                 $alertas = Venta::getAlertas();
             } elseif (empty($items_producto)) {
                 Venta::setAlerta('danger', 'Agrega al menos un producto a la venta');
@@ -142,12 +162,47 @@ class VentasController {
                 $db->beginTransaction();
 
                 try {
-                    // ─── Validar stock de todos los items antes de proceder ───
+                    $cantidadesPorProducto = [];
                     foreach ($items_producto as $i => $prod_id) {
                         $prod_id  = (int)$prod_id;
                         $cantidad = (float)($items_cantidad[$i] ?? 0);
                         if ($prod_id <= 0 || $cantidad <= 0) continue;
 
+                        if (!is_finite($cantidad) || abs($cantidad - round($cantidad, 3)) > 0.0000001) {
+                            throw new \RuntimeException('La cantidad debe tener como máximo tres decimales.');
+                        }
+                        $cantidadesPorProducto[$prod_id] = round(($cantidadesPorProducto[$prod_id] ?? 0) + $cantidad, 3);
+                    }
+                    if (!$cantidadesPorProducto) {
+                        throw new \RuntimeException('Agrega al menos un producto a la venta.');
+                    }
+
+                    ksort($cantidadesPorProducto);
+                    foreach ($cantidadesPorProducto as $prod_id => $cantidad) {
+                        $par = $presentaciones[$prod_id] ?? null;
+                        if (!$par || ($abrirQuintal[$prod_id] ?? '') !== '1') continue;
+
+                        $stock = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
+                        $faltante = round($cantidad - $stock, 3);
+                        if ($faltante <= 0) continue;
+
+                        $turno = ActiveRecord::fetchFirstRaw(
+                            "SELECT id FROM turnos WHERE id = :id AND usuario_id = :usr
+                             AND sucursal_id = :suc AND estado = 'abierto' FOR UPDATE",
+                            [':id' => $turno_id, ':usr' => $_SESSION['usuario_id'], ':suc' => $sucursal_id]
+                        );
+                        if (!$turno) throw new \RuntimeException('Abre un turno en esta sucursal para convertir existencias.');
+
+                        FraccionamientoQuintal::abrir(
+                            $sucursal_id,
+                            (int)$_SESSION['usuario_id'],
+                            $par,
+                            (int)ceil($faltante / FraccionamientoQuintal::LIBRAS_POR_QUINTAL),
+                            $cantidadesPorProducto[$par['quintal_id']] ?? 0
+                        );
+                    }
+
+                    foreach ($cantidadesPorProducto as $prod_id => $cantidad) {
                         $stock = Inventario::getStock($sucursal_id, $prod_id);
                         if ($stock < $cantidad) {
                             $prod = Producto::find($prod_id);
@@ -194,29 +249,49 @@ class VentasController {
                             );
                         }
 
-                        // Detalle
-                        $detalle                  = new VentaDetalle();
-                        $detalle->venta_id        = $venta_id;
-                        $detalle->producto_id     = $prod_id;
-                        $detalle->cantidad        = $cantidad;
-                        $detalle->precio_unitario  = $precio;
-                        $detalle->costo_unitario  = $costoUnitario;
-                        $detalle->subtotal        = $subtotal;
-                        $detalle->crear();
+                        $producto = $productosPorId[$prod_id] ?? [];
+                        $controlarLotes = strtolower($producto['unidad_abreviatura'] ?? '') === 'lb'
+                            || isset($quintalesVinculados[$prod_id])
+                            || Inventario::tieneLotesRecepcionRapida($sucursal_id, $prod_id);
+                        $partidas = [['lote_id' => null, 'cantidad' => $cantidad]];
+                        if ($controlarLotes) {
+                            $stock = FraccionamientoQuintal::stockBloqueado($sucursal_id, $prod_id);
+                            $partidas = FraccionamientoQuintal::partidas(
+                                $sucursal_id, $prod_id, $cantidad, $stock, (bool)($producto['maneja_vencimiento'] ?? false)
+                            );
+                        }
+                        if (!Inventario::ajustarStock($sucursal_id, $prod_id, -$cantidad)) {
+                            throw new \RuntimeException('Cambió la existencia de un producto. Revisa el carrito antes de confirmar.');
+                        }
 
-                        // Descontar stock
-                        Inventario::ajustarStock($sucursal_id, $prod_id, -$cantidad);
+                        $subtotalAsignado = 0.0;
+                        $cantidadAsignada = 0.0;
+                        foreach ($partidas as $partida) {
+                            $cantidadPartida = (float)$partida['cantidad'];
+                            $loteId = isset($partida['lote_id']) ? (int)$partida['lote_id'] : null;
+                            if ($loteId !== null && !Inventario::ajustarStockLote($sucursal_id, $loteId, -$cantidadPartida)) {
+                                throw new \RuntimeException('Cambió la existencia de un lote. Revisa el carrito antes de confirmar.');
+                            }
 
-                        // Movimiento
-                        Inventario::registrarMovimiento([
-                            'sucursal_id'    => $sucursal_id,
-                            'producto_id'    => $prod_id,
-                            'tipo'           => 'venta',
-                            'referencia_tipo'=> 'ventas',
-                            'referencia_id'  => $venta_id,
-                            'signo'          => -1,
-                            'cantidad'       => $cantidad,
-                        ]);
+                            $cantidadAsignada += $cantidadPartida;
+                            $subtotalAcumulado = round($cantidadAsignada * $precio, 2);
+                            $detalle = new VentaDetalle();
+                            $detalle->venta_id = $venta_id;
+                            $detalle->producto_id = $prod_id;
+                            $detalle->lote_id = $loteId;
+                            $detalle->cantidad = $cantidadPartida;
+                            $detalle->precio_unitario = $precio;
+                            $detalle->costo_unitario = $costoUnitario;
+                            $detalle->subtotal = round($subtotalAcumulado - $subtotalAsignado, 2);
+                            $detalle->crear();
+                            $subtotalAsignado = $subtotalAcumulado;
+
+                            Inventario::registrarMovimiento([
+                                'sucursal_id' => $sucursal_id, 'producto_id' => $prod_id, 'lote_id' => $loteId,
+                                'tipo' => 'venta', 'referencia_tipo' => 'ventas', 'referencia_id' => $venta_id,
+                                'signo' => -1, 'cantidad' => $cantidadPartida,
+                            ]);
+                        }
                     }
 
                     // ─── Actualizar total ───
@@ -260,10 +335,21 @@ class VentasController {
         $router->render('ventas/nueva', [
             'titulo'    => 'Nueva Venta',
             'productos' => $productos,
+            'presentaciones' => $presentaciones,
+            'csrfFraccionamiento' => $_SESSION['venta_fraccionamiento_csrf'] ?? '',
             'clientes'  => $clientes,
             'alertas'   => $alertas,
             'puedeElegirFecha' => $puedeElegirFecha,
             'fechaVenta'      => $fechaVenta,
+            'catalogoRecepcion' => Producto::fetchRaw(
+                'SELECT p.id,p.nombre,p.sku,p.precio_publico,p.precio_mayorista,
+                        u.abreviatura AS unidad_abreviatura
+                 FROM productos p JOIN unidades_medida u ON u.id=p.unidad_id
+                 WHERE p.activo=1 ORDER BY p.nombre,u.abreviatura'
+            ),
+            'proveedoresRecepcion' => \Models\Proveedor::getActivos(),
+            'csrfRecepcion' => $_SESSION['recepcion_venta_csrf'],
+            'claveRecepcion' => bin2hex(random_bytes(16)),
         ]);
     }
 
@@ -285,17 +371,27 @@ class VentasController {
         $db->beginTransaction();
 
         try {
+            $marcarAnulada = $db->prepare("UPDATE ventas SET estado = 'anulada' WHERE id = :id AND estado <> 'anulada'");
+            $marcarAnulada->execute([':id' => $id]);
+            if ($marcarAnulada->rowCount() !== 1) {
+                throw new \RuntimeException('La venta ya fue anulada.');
+            }
             // ─── Revertir stock de cada item ───
             $items = VentaDetalle::getByVenta($id);
             foreach ($items as $item) {
                 $prod_id  = (int)$item['producto_id'];
                 $cantidad = (float)$item['cantidad'];
+                $loteId = isset($item['lote_id']) ? (int)$item['lote_id'] : null;
 
                 Inventario::ajustarStock($venta->sucursal_id, $prod_id, $cantidad);
+                if ($loteId !== null) {
+                    Inventario::ajustarStockLote($venta->sucursal_id, $loteId, $cantidad);
+                }
 
                 Inventario::registrarMovimiento([
                     'sucursal_id'    => $venta->sucursal_id,
                     'producto_id'    => $prod_id,
+                    'lote_id'        => $loteId,
                     'tipo'           => 'anulacion',
                     'referencia_tipo'=> 'ventas',
                     'referencia_id'  => $id,
@@ -303,12 +399,6 @@ class VentasController {
                     'cantidad'       => $cantidad,
                 ]);
             }
-
-            // ─── Marcar la venta como anulada ───
-            ActiveRecord::ejecutar(
-                "UPDATE ventas SET estado = 'anulada' WHERE id = :id",
-                [':id' => $id]
-            );
 
             // ─── Anular cuenta por cobrar si aplica ───
             ActiveRecord::ejecutar(

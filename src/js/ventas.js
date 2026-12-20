@@ -12,6 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!tbody || !btnAdd) return;
 
     btnAdd.addEventListener('click', () => addRowVenta(tbody));
+    configurarRecepcionRapida(tbody);
 
     // ── Buscador de productos con datalist ───────────────
     const searchInput = document.getElementById('buscar-producto-venta');
@@ -57,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
     tbody.addEventListener('click', (e) => {
         if (e.target.closest('.btn-remove-row')) {
             e.target.closest('.venta-item-row').remove();
+            validateStockRows(tbody);
             recalcTotalVenta();
         }
         
@@ -76,9 +78,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     tbody.addEventListener('input', (e) => {
-        if (e.target.matches('.venta-cantidad, .venta-precio')) {
+        if (e.target.matches('.venta-cantidad, .venta-precio, .venta-abrir-quintal')) {
             const row = e.target.closest('.venta-item-row');
-            validateStockRow(row);
+            validateStockRows(tbody);
             recalcRowVenta(row);
             recalcTotalVenta();
         }
@@ -110,7 +112,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Limpiar carrito al enviar el formulario (o al tener éxito)
-    const ventaForm = document.querySelector('form');
+    const ventaForm = document.getElementById('form-nueva-venta');
     ventaForm?.addEventListener('submit', () => {
         // Solo limpiamos si el formulario es válido
         if (ventaForm.checkValidity()) {
@@ -150,24 +152,100 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 
+function configurarRecepcionRapida(tbody) {
+    const dialogo = document.getElementById('recepcion-rapida');
+    const form = document.getElementById('form-recepcion-rapida');
+    if (!dialogo || !form) return;
+    const selector = form.elements.producto_id;
+    const guardar = form.querySelector('button[type="submit"]');
+    const cerrar = document.getElementById('btn-cancelar-recepcion');
+    const error = document.getElementById('recepcion-error');
+
+    document.getElementById('btn-recepcion-rapida').addEventListener('click', () => dialogo.showModal());
+    cerrar.addEventListener('click', () => dialogo.close());
+    dialogo.addEventListener('cancel', event => {
+        if (guardar.disabled) event.preventDefault();
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (guardar.disabled) return;
+        const producto = selector.selectedOptions[0];
+        const datos = new FormData(form);
+        guardar.disabled = true;
+        cerrar.disabled = true;
+        error.textContent = '';
+        try {
+            const response = await fetch(form.action, { method: 'POST', body: datos });
+            const resultado = await response.json();
+            if (!response.ok || !resultado.ok) {
+                error.textContent = resultado.error || 'No se pudo registrar la entrada.';
+                return;
+            }
+
+            actualizarProductoRecibido(tbody, producto, resultado.stock);
+            document.getElementById('recepcion-venta-aviso').textContent =
+                'Entrada #' + resultado.recepcion + ' registrada. Existencia: ' + resultado.stock + '. Pendiente de factura.';
+            form.reset();
+            form.elements.clave.value = resultado.clave;
+            dialogo.close();
+        } catch {
+            error.textContent = 'No se pudo confirmar la entrada. Reintenta con los mismos datos para evitar duplicarla.';
+        } finally {
+            guardar.disabled = false;
+            cerrar.disabled = false;
+        }
+    });
+}
+
+function actualizarProductoRecibido(tbody, producto, stock) {
+    const plantilla = document.getElementById('productos-template');
+    const id = producto.value;
+    const etiqueta = producto.textContent.trim();
+    let opcion = Array.from(plantilla.options).find(item => item.value === id);
+    if (!opcion) {
+        opcion = new Option('', id);
+        opcion.dataset.sku = producto.dataset.sku;
+        opcion.dataset.precioPublico = producto.dataset.precioPublico;
+        opcion.dataset.precioMayorista = producto.dataset.precioMayorista;
+        plantilla.add(opcion);
+
+        const sku = producto.dataset.sku;
+        const busqueda = new Option('', etiqueta + ' [SKU: ' + (sku || 'S/S') + ']');
+        busqueda.dataset.id = id;
+        busqueda.dataset.sku = sku;
+        document.getElementById('lista-productos-venta').append(busqueda);
+    }
+    opcion.text = etiqueta + ' — Stock: ' + stock;
+    opcion.dataset.stock = stock;
+
+    let enCarrito = false;
+    tbody.querySelectorAll('.venta-select').forEach(select => {
+        const existente = Array.from(select.options).find(item => item.value === id);
+        if (existente) {
+            existente.dataset.stock = stock;
+            existente.text = opcion.text;
+        } else {
+            select.add(opcion.cloneNode(true));
+        }
+        if (select.value === id) {
+            enCarrito = true;
+            select.closest('.venta-item-row').dataset.maxStock = stock;
+        }
+    });
+    if (!enCarrito) addRowVenta(tbody, id);
+    validateStockRows(tbody);
+}
+
 // ── Agregar fila ─────────────────────────────────────────
 function addRowVenta(tbody, initialProductId = null) {
     const selectTemplate = document.getElementById('productos-template');
     if (!selectTemplate) return;
 
-    // Clonar las opciones del template
     const options = Array.from(selectTemplate.options)
         .map(o => {
-            const pPub = o.dataset.precioPublico || 0;
-            const pMay = o.dataset.precioMayorista || 0;
-            const stock = o.dataset.stock || 0;
-            const selected = (initialProductId && String(o.value) === String(initialProductId)) ? 'selected' : '';
-            return `<option value="${o.value}" 
-                      ${selected}
-                      data-precio-publico="${pPub}" 
-                      data-precio-mayorista="${pMay}" 
-                      data-stock="${stock}"
-                      data-sku="${o.dataset.sku || ''}">${o.text}</option>`;
+            const opcion = o.cloneNode(true);
+            opcion.toggleAttribute('selected', Boolean(initialProductId) && o.value === String(initialProductId));
+            return opcion.outerHTML;
         }).join('');
 
     const rowHtml = `
@@ -179,6 +257,11 @@ function addRowVenta(tbody, initialProductId = null) {
           ${options}
         </select>
         <div class="mt-2"><span class="badge bg-success text-white stock-label px-3 py-2 border border-success">Stock: --</span></div>
+        <label class="form-check mt-2 venta-fraccionamiento d-none">
+          <input class="form-check-input venta-abrir-quintal" type="checkbox" value="1" disabled>
+          <span class="form-check-label small">Abrir quintales si faltan libras</span>
+          <span class="d-block small text-muted venta-fraccionamiento-disponible"></span>
+        </label>
       </div>
       <div class="col-12 col-md-2 mb-3 mb-md-0">
         <label class="d-md-none fw-bold small text-muted">Cantidad</label>
@@ -223,8 +306,17 @@ function addRowVenta(tbody, initialProductId = null) {
             lastRow.querySelector('.venta-precio').value = precio;
             lastRow.querySelector('.stock-label').textContent = 'Stock: ' + stock;
             lastRow.dataset.maxStock = stock;
+            const quintales = Number(option.dataset.quintales) || 0;
+            const abrirQuintal = lastRow.querySelector('.venta-abrir-quintal');
+            abrirQuintal.checked = false;
+            abrirQuintal.disabled = quintales < 1;
+            abrirQuintal.name = 'abrir_quintal[' + option.value + ']';
+            lastRow.dataset.quintales = quintales;
+            lastRow.querySelector('.venta-fraccionamiento').classList.toggle('d-none', quintales < 1);
+            lastRow.querySelector('.venta-fraccionamiento-disponible').textContent =
+                quintales + ' qq en stock · 1 qq = 100 lb';
             
-            validateStockRow(lastRow);
+            validateStockRows(tbody);
             recalcRowVenta(lastRow);
             recalcTotalVenta();
         });
@@ -239,10 +331,28 @@ function addRowVenta(tbody, initialProductId = null) {
 }
 
 // ── Validar Stock en la fila ──
-function validateStockRow(tr) {
+function validateStockRows(tbody) {
+    const rows = Array.from(tbody.querySelectorAll('.venta-item-row'));
+    const productoPorFila = rows.map(row => row.querySelector('.venta-select').value);
+    const cantidades = new Map();
+    rows.forEach((row, i) => {
+        const producto = productoPorFila[i];
+        const grupo = cantidades.get(producto) || { cantidad: 0, abrir: false };
+        grupo.cantidad += Number(row.querySelector('.venta-cantidad').value) || 0;
+        grupo.abrir ||= row.querySelector('.venta-abrir-quintal').checked;
+        cantidades.set(producto, grupo);
+    });
+    rows.forEach((row, i) => validateStockRow(row, cantidades.get(productoPorFila[i])));
+}
+
+function validateStockRow(tr, grupo) {
     const qtyInput = tr.querySelector('.venta-cantidad');
-    const qty = parseFloat(qtyInput.value) || 0;
-    const max = parseFloat(tr.dataset.maxStock) || 0;
+    const qty = Math.round(grupo.cantidad * 1000) / 1000;
+    const stock = parseFloat(tr.dataset.maxStock) || 0;
+    const disponibles = Number(tr.dataset.quintales) || 0;
+    const faltante = Math.max(0, Math.round((qty - stock) * 1000) / 1000);
+    const quintales = grupo.abrir ? Math.min(disponibles, Math.ceil(faltante / 100)) : 0;
+    const max = stock + quintales * 100;
 
     if (qty > max) {
         qtyInput.classList.add('is-invalid');
@@ -261,8 +371,10 @@ function validateStockRow(tr) {
         }
 
         const remaining = max - qty;
-        let decimalPlaces = (max % 1 === 0 && qty % 1 === 0) ? 0 : 2;
-        stockLabel.textContent = `Stock restante: ${remaining.toFixed(decimalPlaces)}`;
+        const saldo = new Intl.NumberFormat('es-GT', { maximumFractionDigits: 3 }).format(remaining);
+        stockLabel.textContent = quintales > 0 && remaining >= 0
+            ? 'Al confirmar: ' + quintales + ' qq → ' + quintales * 100 + ' lb · Quedan ' + saldo + ' lb'
+            : 'Stock restante: ' + saldo;
         
         if (remaining < 0) {
             stockLabel.className = 'badge bg-danger text-white stock-label px-3 py-2 border';
