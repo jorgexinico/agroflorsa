@@ -40,7 +40,7 @@ class TomasInventarioController {
             $sucursal_id = (int)($_POST['sucursal_id'] ?? 0);
             $observacion = trim($_POST['observacion'] ?? '');
 
-            if (!$sucursal_id) {
+            if (!self::acceso($sucursal_id)) {
                 echo json_encode(['ok' => false, 'error' => 'Sucursal inválida']);
                 return;
             }
@@ -48,6 +48,13 @@ class TomasInventarioController {
             try {
                 ActiveRecord::getDB()->beginTransaction();
 
+                // Serializar aperturas por sucursal para evitar dos ajustes del mismo recorrido.
+                if (!ActiveRecord::fetchFirstRaw('SELECT id FROM sucursales WHERE id=? FOR UPDATE', [$sucursal_id])) {
+                    throw new \DomainException('Sucursal inválida.');
+                }
+                if (ActiveRecord::fetchFirstRaw("SELECT id FROM tomas_inventario WHERE sucursal_id=? AND estado='en_progreso' FOR UPDATE", [$sucursal_id])) {
+                    throw new \DomainException('Ya existe una toma abierta para esta sucursal. Usa Continuar.');
+                }
                 $toma = new TomaInventario();
                 $toma->sucursal_id = $sucursal_id;
                 $toma->usuario_id = (int)$_SESSION['usuario_id'];
@@ -67,7 +74,7 @@ class TomasInventarioController {
                     WHERE p.activo = 1
                 ";
                 
-                ActiveRecord::fetchRaw($sql_insert, [
+                ActiveRecord::ejecutar($sql_insert, [
                     ':tid' => $toma_id,
                     ':sid' => $sucursal_id
                 ]);
@@ -88,7 +95,7 @@ class TomasInventarioController {
         $id = (int)($_GET['id'] ?? 0);
         $toma = TomaInventario::find($id);
 
-        if (!$toma) {
+        if (!$toma || !self::acceso($toma->sucursal_id)) {
             header('Location: /inventario/tomas');
             exit;
         }
@@ -112,46 +119,86 @@ class TomasInventarioController {
         ]);
     }
 
-    public static function guardarDetalle(): void {
+    private static function acceso(int $sucursal): bool {
+        return $sucursal > 0 && ($sucursal === (int)($_SESSION['sucursal_id'] ?? 0)
+            || in_array($_SESSION['usuario_rol'] ?? '', ['admin','supervisor'], true));
+    }
+
+    private static function abierta(int $id, bool $bloquear = true): array {
+        $toma = ActiveRecord::fetchFirstRaw('SELECT * FROM tomas_inventario WHERE id=?'
+            . ($bloquear ? ' FOR UPDATE' : ''), [$id]);
+        if (!$toma || !self::acceso((int)$toma['sucursal_id']) || $toma['estado'] !== 'en_progreso') {
+            throw new \DomainException('Toma cerrada o sin acceso. Vuelve al listado.');
+        }
+        return $toma;
+    }
+
+    private static function responder(callable $accion): void {
         isAuth();
         header('Content-Type: application/json');
-
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            $data = json_decode(file_get_contents('php://input'), true);
-            $detalle_id = (int)($data['id'] ?? 0);
-            $conteo_fisico = (float)($data['conteo'] ?? 0);
-
-            $detalle = TomaInventarioDetalle::find($detalle_id);
-            if (!$detalle) {
-                echo json_encode(['ok' => false, 'error' => 'Detalle no encontrado']);
-                return;
-            }
-
-            // BUSCAMOS A QUÉ TOMA PERTENECE PARA SABER LA SUCURSAL
-            $toma = TomaInventario::find($detalle->toma_id);
-            
-            // EL TRUCO DE ORO: Obtenemos el stock REAL en el milisegundo en que se confirmó el conteo
-            $existencia = ActiveRecord::fetchFirstRaw(
-                "SELECT cantidad FROM inventario_existencias_producto WHERE producto_id = :pid AND sucursal_id = :sid",
-                [':pid' => $detalle->producto_id, ':sid' => $toma->sucursal_id]
-            );
-            $stockRealTime = $existencia ? (float)$existencia['cantidad'] : 0;
-
-            $detalle->stock_sistema = $stockRealTime; // Actualizamos la foto al instante actual
-            $detalle->conteo_fisico = $conteo_fisico;
-            $detalle->diferencia = $conteo_fisico - $stockRealTime;
-            $detalle->estado = 'contado';
-            $detalle->fecha_conteo = date('Y-m-d H:i:s');
-            
-            $resultado = $detalle->actualizar();
-            
-            echo json_encode([
-                'ok' => $resultado, 
-                'diferencia' => $detalle->diferencia,
-                'stock_sistema' => $stockRealTime,
-                'fecha' => date('H:i')
-            ]);
+        $db = ActiveRecord::getDB();
+        try {
+            $db->beginTransaction();
+            $respuesta = $accion();
+            $db->commit();
+            echo json_encode(['ok'=>true] + $respuesta);
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            if (!$e instanceof \DomainException) error_log((string)$e);
+            echo json_encode(['ok'=>false, 'error'=>$e instanceof \DomainException
+                ? $e->getMessage() : 'No se pudo completar la operación. Actualiza y revisa los datos.']);
         }
+    }
+
+    public static function guardarDetalle(): void {
+        self::responder(function () {
+            $data = json_decode(file_get_contents('php://input'), true);
+            $tid = (int)($data['toma_id'] ?? 0);
+            $id = (int)($data['id'] ?? 0);
+            self::abierta($tid);
+            $fila = $id ? (TomaInventarioDetalle::getByToma($tid, true, $id)[0] ?? null) : null;
+            if (!$fila || $fila['version'] !== ($data['version'] ?? '')) {
+                throw new \DomainException('El conteo cambió. Actualiza y comprueba la cantidad antes de continuar.');
+            }
+            $modo = $data['modo'] ?? '';
+            $stock = (float)$fila['actual'];
+            $fecha = date('Y-m-d H:i:s');
+            $estado = 'contado';
+            if ($modo === 'deshacer') {
+                $undo = $_SESSION['undo_toma'][$tid] ?? [];
+                if (($undo['version'] ?? '') !== $fila['version'] || $undo['usuario'] !== $_SESSION['usuario_id']) {
+                    throw new \DomainException('Solo puedes deshacer tu último registro sin cambios posteriores.');
+                }
+                [$stock,$cantidad,$dif,$estado,$fecha] = $undo['antes'];
+            } else {
+                $n = $data['conteo'] ?? null;
+                if (!in_array($modo, ['sumar','reemplazar'], true) ||
+                    !is_numeric($n) || !preg_match('/^\d{1,8}(\.\d{1,2})?$/D', (string)$n)) {
+                    throw new \DomainException('Ingresa una cantidad válida con hasta dos decimales.');
+                }
+                $cantidad = (float)$n;
+                if ($modo === 'sumar' && $fila['estado'] === 'contado') {
+                    if (abs($stock - $fila['stock_sistema']) > 0.00001) {
+                        throw new \DomainException('Hubo movimientos desde el conteo. Recuenta y reemplaza el total físico.');
+                    }
+                    $cantidad += (float)$fila['conteo_fisico'];
+                }
+                $dif = round($cantidad - $stock, 2);
+                if ($cantidad > 99999999.99 || abs($dif) > 99999999.99) {
+                    throw new \DomainException('Cantidad fuera del rango permitido.');
+                }
+            }
+            if (!ActiveRecord::ejecutar('UPDATE tomas_inventario_detalle SET stock_sistema=?, conteo_fisico=?,
+                    diferencia=?, estado=?, fecha_conteo=? WHERE id=?', [$stock,$cantidad,$dif,$estado,$fecha,$id])) {
+                throw new \RuntimeException('No se guardó el conteo');
+            }
+            $nuevo = TomaInventarioDetalle::getByToma($tid, true, $id)[0];
+            $_SESSION['undo_toma'][$tid] = $modo === 'deshacer' ? [] : [
+                'version'=>$nuevo['version'], 'usuario'=>$_SESSION['usuario_id'],
+                'antes'=>[$fila['stock_sistema'],$fila['conteo_fisico'],$fila['diferencia'],$fila['estado'],$fila['fecha_conteo']]
+            ];
+            return ['fila'=>$nuevo];
+        });
     }
 
     public static function crearProductoRapido(): void {
@@ -172,6 +219,7 @@ class TomasInventarioController {
                 ActiveRecord::getDB()->beginTransaction();
 
                 // ─── Generación de SKU Automático (si no se proporciona) ───
+                self::abierta($toma_id);
                 $skuFinal = $skuInput;
                 $marcaId = (int)($_POST['marca_id'] ?? 0) ?: null;
                 $categoriaId = (int)($_POST['categoria_id'] ?? 0) ?: null;
@@ -283,6 +331,15 @@ class TomasInventarioController {
         }
     }
 
+    public static function revisar(): void {
+        self::responder(function () {
+            $id = (int)($_POST['toma_id'] ?? 0);
+            self::abierta($id, false);
+            $filas = TomaInventarioDetalle::getByToma($id);
+            return ['filas'=>$filas, 'firma'=>hash('sha256', json_encode($filas, JSON_THROW_ON_ERROR))];
+        });
+    }
+
     public static function finalizar(): void {
         isAuth();
         header('Content-Type: application/json');
@@ -299,9 +356,18 @@ class TomasInventarioController {
             try {
                 ActiveRecord::getDB()->beginTransaction();
 
+                self::abierta($toma_id);
+                $revision = TomaInventarioDetalle::getByToma($toma_id, true);
+                $firma = hash('sha256', json_encode($revision, JSON_THROW_ON_ERROR));
+                if (!hash_equals($firma, (string)($_POST['firma'] ?? ''))) {
+                    throw new \DomainException('Hubo cambios. Vuelve a revisar el cierre.');
+                }
+                if (!array_filter($revision, fn($fila) => $fila['estado'] === 'contado')) {
+                    throw new \DomainException('Confirma al menos un producto antes de cerrar.');
+                }
                 $toma->estado = 'completada';
                 $toma->fecha_fin = date('Y-m-d H:i:s');
-                $toma->actualizar();
+                if (!$toma->actualizar()['resultado']) throw new \RuntimeException('No se guardó el cierre.');
 
                 // Aquí generaríamos el Ajuste de Inventario automático.
                 // Por razones de seguridad, vamos a crear el encabezado del AjusteInventario
@@ -312,26 +378,25 @@ class TomasInventarioController {
                 $ajuste->motivo = 'Ajuste automático por Toma de Inventario #' . $toma->id;
                 
                 $resAjuste = $ajuste->crear();
+                if (!$resAjuste['resultado']) throw new \RuntimeException('No se creó el ajuste.');
                 $ajuste_id = (int)$resAjuste['id'];
 
-                // LÓGICA NUEVA: Procesar productos que NO fueron contados ('pendiente')
-                // Se asume que su conteo físico es 0. Si hay stock en el sistema, la diferencia es negativa.
-                $sql_pendientes = "SELECT id, producto_id FROM tomas_inventario_detalle WHERE toma_id = :tid AND estado = 'pendiente'";
-                $pendientes = ActiveRecord::fetchRaw($sql_pendientes, [':tid' => $toma_id]);
-                
-                foreach ($pendientes as $p) {
-                    $existencia = ActiveRecord::fetchFirstRaw(
-                        "SELECT cantidad FROM inventario_existencias_producto WHERE producto_id = :pid AND sucursal_id = :sid",
-                        [':pid' => $p['producto_id'], ':sid' => $toma->sucursal_id]
-                    );
-                    $stockRealTime = $existencia ? (float)$existencia['cantidad'] : 0;
-                    
-                    if ($stockRealTime != 0) {
-                        $diferencia = 0 - $stockRealTime;
-                        ActiveRecord::fetchRaw(
-                            "UPDATE tomas_inventario_detalle SET stock_sistema = :stock, conteo_fisico = 0, diferencia = :dif, estado = 'no_contado' WHERE id = :id",
-                            [':stock' => $stockRealTime, ':dif' => $diferencia, ':id' => $p['id']]
-                        );
+                // La revisión ya incluye los saldos bloqueados de la sucursal.
+                // En instalaciones antiguas el ENUM solo admite contado y pendiente.
+                $estadoCero = 'no_contado';
+                if (ActiveRecord::getDB()->getAttribute(\PDO::ATTR_DRIVER_NAME) === 'mysql') {
+                    $col = ActiveRecord::fetchFirstRaw("SHOW COLUMNS FROM tomas_inventario_detalle LIKE 'estado'");
+                    if (str_starts_with($col['Type'], 'enum(') && !str_contains($col['Type'], "'no_contado'")) {
+                        $estadoCero = 'contado';
+                    }
+                }
+                $guardarCero = ActiveRecord::getDB()->prepare("UPDATE tomas_inventario_detalle
+                    SET stock_sistema=?, conteo_fisico=0, diferencia=?, estado=?, fecha_conteo=NULL WHERE id=?");
+                foreach ($revision as $fila) {
+                    if ($fila['estado'] !== 'pendiente') continue;
+                    $delta = TomaInventarioDetalle::cambio($fila);
+                    if (!$guardarCero->execute([$fila['actual'], $delta, $estadoCero, $fila['id']])) {
+                        throw new \RuntimeException('No se pudo registrar un pendiente.');
                     }
                 }
 
@@ -344,13 +409,13 @@ class TomasInventarioController {
                         $detAjuste->ajuste_id = $ajuste_id;
                         $detAjuste->producto_id = (int)$d['producto_id'];
                         $detAjuste->cantidad = (float)$d['diferencia'];
-                        $detAjuste->crear();
+                        if (!$detAjuste->crear()['resultado']) throw new \RuntimeException('No se guardó el detalle.');
 
                         // En vez de hacer queries manuales, usamos la misma lógica centralizada de inventario
                         $ok = \Models\Inventario::ajustarStock($toma->sucursal_id, $d['producto_id'], $d['diferencia']);
                         
-                        if ($ok) {
-                            \Models\Inventario::registrarMovimiento([
+                        if (!$ok) throw new \DomainException('Saldo insuficiente. Recuenta ' . $d['producto_nombre']);
+                        $registrado = \Models\Inventario::registrarMovimiento([
                                 'sucursal_id'     => $toma->sucursal_id,
                                 'producto_id'     => $d['producto_id'],
                                 'lote_id'         => null,
@@ -360,16 +425,17 @@ class TomasInventarioController {
                                 'referencia_tipo' => 'ajuste',
                                 'referencia_id'   => $ajuste_id,
                                 'costo_unitario'  => null
-                            ]);
-                        }
+                        ]);
+                        if (!$registrado) throw new \RuntimeException('No se guardó el movimiento.');
                     }
                 }
 
                 ActiveRecord::getDB()->commit();
                 echo json_encode(['ok' => true]);
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 ActiveRecord::getDB()->rollBack();
-                echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+                if (!$e instanceof \DomainException) error_log((string)$e);
+                echo json_encode(['ok' => false, 'error' => $e instanceof \DomainException ? $e->getMessage() : 'Se revirtió el cierre. Revisa el registro del servidor.']);
             }
         }
     }

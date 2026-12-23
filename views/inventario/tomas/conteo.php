@@ -1,112 +1,61 @@
 <?php
-// views/inventario/tomas/conteo.php
 $base = $_ENV['APP_NAME'] ? '/' . $_ENV['APP_NAME'] : '';
-
-$pendientes = array_filter($detalles, fn($d) => $d['estado'] === 'pendiente');
-$contados = array_filter($detalles, fn($d) => $d['estado'] === 'contado');
+$cerrada = $toma->estado !== 'en_progreso';
 ?>
-
-<div class="d-flex flex-column h-100 bg-light" style="min-height: 100vh;">
-    <!-- Topbar Específico para Conteo -->
-    <header class="bg-dark text-white p-3 d-flex justify-content-between align-items-center sticky-top shadow-sm z-3">
-        <div class="d-flex align-items-center gap-3">
-            <a href="<?= $base ?>/inventario/tomas" class="btn btn-outline-light btn-sm"><i class="bi bi-arrow-left"></i> Salir</a>
-            <h4 class="mb-0 fs-5 d-none d-md-block">Conteo Físico: <?= s($sucursal->nombre) ?></h4>
-        </div>
-        <div class="d-flex align-items-center gap-2">
-            <button class="btn btn-success fw-bold px-4 shadow-sm" onclick="finalizarToma()">
-                <i class="bi bi-check2-all me-1"></i> Finalizar Inventario
-            </button>
-        </div>
-    </header>
-
-    <div class="container-fluid py-4 flex-grow-1 d-flex flex-column">
-        <div class="row mb-3">
-            <div class="col-md-6">
-                <div class="input-group input-group-lg shadow-sm">
-                    <span class="input-group-text bg-white text-primary border-end-0"><i class="bi bi-search"></i></span>
-                    <input type="text" id="buscador" class="form-control border-start-0" placeholder="Buscar por nombre o SKU..." onkeyup="filtrarProductos()">
-                </div>
-            </div>
-            <div class="col-md-6 text-md-end mt-3 mt-md-0">
-                <button class="btn btn-lg btn-outline-primary shadow-sm bg-white" data-bs-toggle="modal" data-bs-target="#modalNuevoProducto">
-                    <i class="bi bi-plus-circle me-1"></i> Añadir Producto Rápido
-                </button>
-            </div>
-        </div>
-
-        <div class="row flex-grow-1">
-            <!-- PENDIENTES -->
-            <div class="col-md-6 d-flex flex-column">
-                <div class="card shadow-sm border-0 h-100">
-                    <div class="card-header bg-warning bg-opacity-10 text-dark fw-bold d-flex justify-content-between align-items-center">
-                        <span><i class="bi bi-hourglass-split text-warning me-2"></i>Pendientes de Contar</span>
-                        <span class="badge bg-warning text-dark" id="count-pendientes"><?= count($pendientes) ?></span>
-                    </div>
-                    <div class="card-body p-0 overflow-auto" style="height: calc(100vh - 250px);" id="lista-pendientes">
-                        <?php foreach($pendientes as $p): ?>
-                        <div class="producto-item p-3 border-bottom d-flex flex-column gap-2" data-nombre="<?= strtolower(s($p['producto_nombre'])) ?>" data-sku="<?= strtolower(s($p['producto_sku'])) ?>" id="prod-<?= $p['id'] ?>">
-                            <div class="d-flex justify-content-between align-items-start">
-                                <div>
-                                    <h6 class="mb-0 fw-bold"><?= s($p['producto_nombre']) ?></h6>
-                                    <small class="text-muted">SKU: <?= s($p['producto_sku'] ?: 'N/A') ?> | Sistema: <span class="fw-bold text-dark"><?= (float)$p['stock_sistema'] ?></span> <?= s($p['unidad_nombre']) ?></small>
-                                </div>
-                            </div>
-                            <div class="input-group input-group-sm mt-1">
-                                <span class="input-group-text bg-light">Conteo:</span>
-                                <input type="number" step="0.01" class="form-control text-end fs-5 fw-bold text-primary input-conteo" id="input-conteo-<?= $p['id'] ?>" value="<?= (float)$p['stock_sistema'] ?>">
-                                <button class="btn btn-success px-3 fw-bold" onclick="guardarConteo(<?= $p['id'] ?>)">Confirmar</button>
-                            </div>
-                        </div>
-                        <?php endforeach; ?>
-                        <?php if(empty($pendientes)): ?>
-                            <div class="p-4 text-center text-muted empty-state"><i class="bi bi-emoji-smile fs-1 d-block mb-2 text-success"></i>¡Todo contado!</div>
-                        <?php endif; ?>
-                    </div>
-                </div>
-            </div>
-
-            <!-- CONTADOS -->
-            <div class="col-md-6 d-flex flex-column mt-4 mt-md-0">
-                <div class="card shadow-sm border-0 h-100">
-                    <div class="card-header bg-success bg-opacity-10 text-dark fw-bold d-flex justify-content-between align-items-center">
-                        <span><i class="bi bi-check-circle text-success me-2"></i>Ya Contados</span>
-                        <span class="badge bg-success" id="count-contados"><?= count($contados) ?></span>
-                    </div>
-                    <div class="card-body p-0 overflow-auto" style="height: calc(100vh - 250px);" id="lista-contados">
-                        <?php foreach($contados as $c): ?>
-                            <?= generarItemContado($c) ?>
-                        <?php endforeach; ?>
-                        <div class="p-4 text-center text-muted empty-state <?= count($contados) > 0 ? 'd-none' : '' ?>" id="empty-contados">Aún no has contado nada.</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+<style><?php require __DIR__.'/conteo.css'; ?></style>
+<main id="toma">
+<header>
+ <a href="<?= s($base) ?>/inventario/tomas">← Salir</a>
+ <div><small>INVENTARIO · #<?= $toma->id ?></small><h1><?= s($sucursal->nombre) ?></h1></div>
+ <span id="conexion" role="status"></span>
+ <button id="sonido" aria-label="Sonidos"></button>
+ <button id="tema" aria-label="Cambiar tema">◐</button>
+ <?php if (!$cerrada): ?><button class="verde" id="revisar">Revisar cierre</button><?php endif; ?>
+</header>
+<section id="indicadores"></section>
+<div id="avance"></div>
+<?php if (!$cerrada): ?>
+<nav id="vistas" aria-label="Listas de conteo"></nav>
+<?php endif; ?>
+<div class="barra">
+ <input id="buscar" type="search" placeholder="Buscar nombre, marca o SKU · F2" aria-label="Buscar producto" autocomplete="off">
+ <button id="camara" hidden>Cámara</button>
+ <?php if (!$cerrada): ?>
+ <button id="nuevo" data-bs-toggle="modal" data-bs-target="#modalNuevoProducto">+ Nuevo</button>
+ <select id="modo" aria-label="Modo de captura"><option>Normal</option><option>Rápido</option><option>Escáner</option></select>
+ <?php endif; ?>
 </div>
-
-<?php
-function generarItemContado($c) {
-    $dif = (float)$c['diferencia'];
-    $color = $dif == 0 ? 'success' : ($dif > 0 ? 'info' : 'danger');
-    $icono = $dif == 0 ? 'check2-circle' : ($dif > 0 ? 'arrow-up-circle' : 'arrow-down-circle');
-    $signo = $dif > 0 ? '+' : '';
-    
-    return '
-    <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-light bg-gradient item-contado" id="contado-'.$c['id'].'">
-        <div>
-            <h6 class="mb-0 text-dark">'.s($c['producto_nombre']).'</h6>
-            <small class="text-muted">Conteo: <strong class="fs-6">'.(float)$c['conteo_fisico'].'</strong> | Sis: '.(float)$c['stock_sistema'].'</small>
-        </div>
-        <div class="text-end">
-            <span class="badge bg-'.$color.'"><i class="bi bi-'.$icono.' me-1"></i>Dif: '.$signo.$dif.'</span>
-            <div class="mt-1"><button class="btn btn-sm btn-link text-muted p-0 text-decoration-none" onclick="editarConteo('.$c['id'].')"><i class="bi bi-pencil-square"></i> Corregir</button></div>
-        </div>
-    </div>';
-}
-?>
-
-<!-- Modal Nuevo Producto -->
+<div class="filtros">
+ <select id="filtro" aria-label="Estado">
+ <?php foreach (['Todos','Pendientes','Pendientes con saldo','Contados','Diferencias','Faltantes','Sobrantes','Sin diferencias','Borradores','Pendientes en cero'] as $i=>$f): ?>
+ <option value="<?= $i ?>"><?= $f ?></option>
+ <?php endforeach; ?>
+ </select>
+ <select id="categoria" aria-label="Categoría"><option value="">Categorías</option></select>
+ <select id="marca" aria-label="Marca"><option value="">Marcas</option></select>
+ <select id="orden" aria-label="Orden"><option>Nombre</option><option>Mayor impacto</option><option>Recientes</option></select>
+ <button id="limpiar">Limpiar</button>
+ <?php if (!$cerrada): ?><button id="actualizar">Actualizar saldos</button><?php endif; ?>
+ <button id="exportar">CSV</button>
+ <button id="imprimir">Imprimir / PDF</button>
+</div>
+<div id="aviso" role="status"></div>
+<div class="columnas">
+ <section><h2 id="tituloLista" aria-live="polite"></h2><div id="paginacion"></div><div id="lista"></div></section>
+ <aside>
+ <?php if (!$cerrada): ?>
+ <details open><summary>Zonas de este dispositivo</summary>
+ <form id="zonas"><input id="zona" maxlength="50" placeholder="Ej. Bodega" required><button>+</button></form>
+ <div id="areas"></div></details>
+ <button id="deshacer" disabled>↶ Deshacer último</button>
+ <?php endif; ?>
+ <h2>Últimos conteos</h2><div id="recientes"></div>
+ <details><summary>Historial local · últimos 100</summary><div id="historial"></div></details>
+ <small id="ritmo"></small>
+ </aside>
+</div>
+<dialog id="dialogo"></dialog>
+</main>
 <div class="modal fade" id="modalNuevoProducto" tabindex="-1">
     <div class="modal-dialog modal-lg">
         <form id="form-nuevo-producto" class="modal-content">
@@ -207,245 +156,12 @@ function generarItemContado($c) {
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script>
-// --- BUSCADOR ---
-function filtrarProductos() {
-    const term = document.getElementById('buscador').value.toLowerCase();
-    document.querySelectorAll('#lista-pendientes .producto-item').forEach(el => {
-        const n = el.dataset.nombre;
-        const s = el.dataset.sku;
-        if(n.includes(term) || s.includes(term)) {
-            el.classList.remove('d-none');
-        } else {
-            el.classList.add('d-none');
-        }
-    });
-}
-
-// --- GUARDAR CONTEO ---
-async function guardarConteo(detalle_id) {
-    const input = document.getElementById(`input-conteo-${detalle_id}`);
-    const valor = input.value;
-    const btn = input.nextElementSibling;
-    
-    if(valor === '') {
-        input.focus();
-        return;
-    }
-    
-    const originalText = btn.innerHTML;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-    btn.disabled = true;
-
-    try {
-        const res = await fetch('<?= $base ?>/inventario/tomas/guardar-detalle', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ id: detalle_id, conteo: valor })
-        });
-        const data = await res.json();
-        
-        if(data.ok) {
-            // Mover visualmente, pasando el stock_sistema devuelto por el servidor
-            moverAContados(detalle_id, valor, data.diferencia, data.stock_sistema);
-        } else {
-            Swal.fire('Error', data.error || 'No se pudo guardar', 'error');
-            btn.innerHTML = originalText;
-            btn.disabled = false;
-        }
-    } catch(err) {
-        Swal.fire('Error', 'Fallo de conexión', 'error');
-        btn.innerHTML = originalText;
-        btn.disabled = false;
-    }
-}
-
-function moverAContados(id, conteo, dif, stockSistemaRealtime) {
-    const item = document.getElementById(`prod-${id}`);
-    if(!item) return;
-
-    const nombre = item.querySelector('h6').innerText;
-
-    dif = parseFloat(dif);
-    let color = dif === 0 ? 'success' : (dif > 0 ? 'info' : 'danger');
-    let icono = dif === 0 ? 'check2-circle' : (dif > 0 ? 'arrow-up-circle' : 'arrow-down-circle');
-    let signo = dif > 0 ? '+' : '';
-
-    const html = `
-    <div class="p-3 border-bottom d-flex justify-content-between align-items-center bg-light bg-gradient item-contado" id="contado-${id}" style="animation: fade-in 0.5s;">
-        <div>
-            <h6 class="mb-0 text-dark">${nombre}</h6>
-            <small class="text-muted">Conteo: <strong class="fs-6">${parseFloat(conteo)}</strong> | Sis: ${stockSistemaRealtime}</small>
-        </div>
-        <div class="text-end">
-            <span class="badge bg-${color}"><i class="bi bi-${icono} me-1"></i>Dif: ${signo}${dif}</span>
-            <div class="mt-1"><button class="btn btn-sm btn-link text-muted p-0 text-decoration-none" onclick="editarConteo(${id}, ${stockSistemaRealtime})"><i class="bi bi-pencil-square"></i> Corregir</button></div>
-        </div>
-    </div>`;
-
-    document.getElementById('empty-contados').classList.add('d-none');
-    document.getElementById('lista-contados').insertAdjacentHTML('afterbegin', html);
-    
-    // Remover de pendientes
-    item.remove();
-    actualizarContadores();
-}
-
-// Para corregir, simplemente recargamos la página o volvemos a ponerlo en pendientes.
-// Como es un prototipo rápido, recargar es seguro y fácil.
-function editarConteo(id) {
-    // Para no recargar, podríamos hacer la inversa (mandarlo a pendientes). 
-    // Pero requeriría revertir el estado en BD. Lo ideal es dejarlo ahí y abrir un modal rápido.
-    Swal.fire({
-        title: 'Corregir Conteo',
-        input: 'number',
-        inputAttributes: { step: '0.01' },
-        showCancelButton: true,
-        confirmButtonText: 'Actualizar',
-        showLoaderOnConfirm: true,
-        preConfirm: async (valor) => {
-            try {
-                const res = await fetch('<?= $base ?>/inventario/tomas/guardar-detalle', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ id: id, conteo: valor })
-                });
-                return await res.json();
-            } catch (error) {
-                Swal.showValidationMessage(`Request failed: ${error}`);
-            }
-        },
-        allowOutsideClick: () => !Swal.isLoading()
-    }).then((result) => {
-        if (result.isConfirmed && result.value.ok) {
-            window.location.reload(); // Recargar para sincronizar vista fácil
-        }
-    });
-}
-
-function actualizarContadores() {
-    document.getElementById('count-pendientes').innerText = document.querySelectorAll('#lista-pendientes .producto-item').length;
-    document.getElementById('count-contados').innerText = document.querySelectorAll('#lista-contados .item-contado').length;
-}
-
-// --- CREAR PRODUCTO ---
-document.getElementById('form-nuevo-producto').addEventListener('submit', async function(e) {
-    e.preventDefault();
-    const btn = document.getElementById('btn-guardar-prod');
-    btn.disabled = true;
-
-    try {
-        const formData = new FormData(this);
-        const res = await fetch('<?= $base ?>/inventario/tomas/crear-producto-rapido', {
-            method: 'POST',
-            body: formData
-        });
-        
-        const rawText = await res.text();
-        let data;
-        try {
-            data = JSON.parse(rawText);
-        } catch (e) {
-            console.error("Backend response is not valid JSON:", rawText);
-            Swal.fire('Error', 'Fallo en el servidor. Revisa la consola.', 'error');
-            btn.disabled = false;
-            return;
-        }
-        
-        if(data.ok) {
-            // Añadir a la lista de pendientes local
-            const html = `
-            <div class="producto-item p-3 border-bottom d-flex flex-column gap-2" data-nombre="${data.nombre.toLowerCase()}" data-sku="${(data.sku || '').toLowerCase()}" id="prod-${data.detalle_id}">
-                <div class="d-flex justify-content-between align-items-start">
-                    <div>
-                        <h6 class="mb-0 fw-bold">${data.nombre} <span class="badge bg-primary ms-1">NUEVO</span></h6>
-                        <small class="text-muted">SKU: ${data.sku || 'N/A'} | Sistema: <span class="fw-bold text-dark">0</span> ${data.unidad_nombre || 'UND'}</small>
-                    </div>
-                </div>
-                <div class="input-group input-group-sm mt-1">
-                    <span class="input-group-text bg-light">Conteo:</span>
-                    <input type="number" step="0.01" class="form-control text-end fs-5 fw-bold text-primary input-conteo" id="input-conteo-${data.detalle_id}" value="0">
-                    <button class="btn btn-success px-3 fw-bold" onclick="guardarConteo(${data.detalle_id})">Confirmar</button>
-                </div>
-            </div>`;
-            
-            const emptyState = document.querySelector('#lista-pendientes .empty-state');
-            if(emptyState) emptyState.remove();
-
-            document.getElementById('lista-pendientes').insertAdjacentHTML('afterbegin', html);
-            actualizarContadores();
-
-            // Cerrar modal de forma segura sin depender de la variable global 'bootstrap'
-            const closeBtn = document.querySelector('#modalNuevoProducto .btn-close');
-            if(closeBtn) closeBtn.click();
-            
-            this.reset();
-            
-            Swal.fire({ toast:true, position:'top-end', icon:'success', title:'Añadido', showConfirmButton:false, timer:1500 });
-        } else {
-            Swal.fire('Error', data.error, 'error');
-        }
-    } catch (err) {
-        console.error("Error en JS:", err);
-        Swal.fire('Error', 'Error inesperado. Revisa la consola.', 'error');
-    }
-    btn.disabled = false;
-});
-
-// --- FINALIZAR TOMA ---
-function finalizarToma() {
-    const pend = document.querySelectorAll('#lista-pendientes .producto-item').length;
-    if(pend > 0) {
-        Swal.fire({
-            title: '¿Estás seguro?',
-            text: `Aún tienes ${pend} productos sin contar. Estos productos no los contaste y su existencia se colocará a 0 (se asume que se perdieron o ya no hay stock).`,
-            icon: 'warning',
-            showCancelButton: true,
-            confirmButtonColor: '#d33',
-            cancelButtonColor: '#6c757d',
-            confirmButtonText: 'Sí, poner a cero y finalizar'
-        }).then((result) => {
-            if (result.isConfirmed) procesarFinalizacion();
-        });
-    } else {
-        Swal.fire({
-            title: '¡Gran trabajo!',
-            text: 'Has contado todos los productos. ¿Procesar ajuste de inventario?',
-            icon: 'question',
-            showCancelButton: true,
-            confirmButtonColor: '#198754',
-            confirmButtonText: 'Sí, procesar y ajustar'
-        }).then((result) => {
-            if (result.isConfirmed) procesarFinalizacion();
-        });
-    }
-}
-
-async function procesarFinalizacion() {
-    Swal.fire({ title: 'Procesando...', allowOutsideClick: false, didOpen: () => { Swal.showLoading() } });
-    try {
-        const formData = new FormData();
-        formData.append('toma_id', '<?= $toma->id ?>');
-        const res = await fetch('<?= $base ?>/inventario/tomas/finalizar', {
-            method: 'POST',
-            body: formData
-        });
-        const data = await res.json();
-        
-        if(data.ok) {
-            Swal.fire('¡Éxito!', 'Toma finalizada y stock ajustado.', 'success').then(() => {
-                window.location.href = '<?= $base ?>/inventario/tomas';
-            });
-        } else {
-            Swal.fire('Error', data.error, 'error');
-        }
-    } catch (err) {
-        Swal.fire('Error', 'Fallo de conexión', 'error');
-    }
-}
-
-// --- AUTO-GENERAR SKU EN MODAL ---
+const sesionToma = <?= json_encode([
+    'id'=>$toma->id, 'usuario'=>$_SESSION['usuario_id'], 'cerrada'=>$cerrada,
+    'url'=>$base.'/inventario/tomas/', 'filas'=>$detalles
+], JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+<?php require __DIR__.'/conteo.js'; ?>
 const modalInputNombre = document.querySelector('#modalNuevoProducto input[name="nombre"]');
 const modalInputSKU = document.querySelector('#modalNuevoProducto input[name="sku"]');
 const modalSelectMarca = document.querySelector('#modalNuevoProducto select[name="marca_id"]');
@@ -499,11 +215,4 @@ function autoGenerarSkuModal() {
     el.addEventListener('change', autoGenerarSkuModal);
 });
 
-// Estilos dinámicos
-const style = document.createElement('style');
-style.textContent = `
-    @keyframes fade-in { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
-    .item-contado:hover { filter: brightness(0.95); transition: 0.2s; }
-`;
-document.head.append(style);
 </script>

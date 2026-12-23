@@ -130,6 +130,7 @@ $router->post('/inventario/tomas/crear', [\Controllers\TomasInventarioController
 $router->get('/inventario/tomas/conteo', [\Controllers\TomasInventarioController::class, 'conteo']);
 $router->post('/inventario/tomas/guardar-detalle', [\Controllers\TomasInventarioController::class, 'guardarDetalle']);
 $router->post('/inventario/tomas/crear-producto-rapido', [\Controllers\TomasInventarioController::class, 'crearProductoRapido']);
+$router->post('/inventario/tomas/revisar', [\Controllers\TomasInventarioController::class, 'revisar']);
 $router->post('/inventario/tomas/finalizar', [\Controllers\TomasInventarioController::class, 'finalizar']);
 
 // ── COMPRAS ──────────────────────────────────────────

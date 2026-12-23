@@ -49,7 +49,7 @@
                                 <i class="bi bi-play-circle me-1"></i>Continuar
                             </a>
                             <?php else: ?>
-                            <button class="btn btn-sm btn-outline-secondary" disabled>Finalizado</button>
+                            <a href="<?= $base ?>/inventario/tomas/conteo?id=<?= $t['id'] ?>" class="btn btn-sm btn-outline-secondary">Ver informe</a>
                             <?php endif; ?>
                         </td>
                     </tr>
